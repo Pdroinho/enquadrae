@@ -35,7 +35,7 @@ npx --yes --package @tauri-apps/cli@2.13.0 tauri build --bundles nsis --ci
 
 O painel usa React, Radix Tabs, Phosphor e Motion, com build local via Vite. O instalador NSIS sai em `target/release/bundle/nsis/`. A compilação local usa o WebView2 disponível no Windows. Em máquinas sem WebView2, o instalador baixa o bootstrapper oficial. O instalador distribuído sem certificado pode exibir o aviso do Windows para editores desconhecidos.
 
-O fluxo **Instalador Windows** também gera o instalador e a soma SHA-256 nos artefatos do GitHub Actions.
+O fluxo **Instalador Windows** também gera o instalador e a soma SHA-256 nos artefatos do GitHub Actions. Ao publicar uma tag de versão, o fluxo também envia esses arquivos ao GitHub Releases.
 
 ## Criador
 

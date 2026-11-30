@@ -2,6 +2,9 @@ name: Instalador Windows
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: read
@@ -37,3 +40,27 @@ jobs:
           name: enquadrae-windows-x64
           path: dist/
           if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: enquadrae-windows-x64
+          path: dist
+      - name: Publicar instalador e SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version tauri.conf.json)
+          test "$RELEASE_TAG" = "v$version"
+          installer="dist/enquadrae-$version-windows-x64-setup.exe"
+          (cd dist && sha256sum -c "$(basename "$installer").sha256")
+          gh release create "$RELEASE_TAG" "$installer" "$installer.sha256" --verify-tag --notes-from-tag --title "Enquadraê $version"
