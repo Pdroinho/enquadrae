@@ -1,0 +1,39 @@
+name: Instalador Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar Rust
+        run: rustup update stable
+      - name: Preparar interface
+        run: |
+          npm ci
+          npm run build
+      - name: Executar testes
+        run: cargo +stable test --locked
+      - name: Gerar instalador x64
+        run: npx --yes --package @tauri-apps/cli@2.13.0 tauri build --bundles nsis --ci
+      - name: Preparar arquivos
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Esperava um instalador x64' }
+          $version = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
+          $name = "enquadrae-$version-windows-x64-setup.exe"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -LiteralPath $installer[0].FullName -Destination "dist/$name"
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii "dist/$name.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enquadrae-windows-x64
+          path: dist/
+          if-no-files-found: error
