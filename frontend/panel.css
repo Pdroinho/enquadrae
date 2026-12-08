@@ -380,3 +380,16 @@ kbd{font:600 12.5px/1 inherit;padding:3px 7px;border-radius:6px;background:#2a22
 .update-card strong{font-size:13px}
 .update-card span{font-size:12px;line-height:1.4;color:var(--muted)}
 .update-card button{margin-top:4px;width:100%;justify-content:center}
+
+.obs-steps li p{margin:0;align-self:center}
+.obs-steps kbd{display:inline;white-space:nowrap}
+.pick-list.multi .tick{border-radius:7px}
+.obs-steps li p{line-height:2}
+
+.fade-row{display:grid;gap:10px}
+.fade-row>span{display:grid}
+.fade-row b{font-weight:600}
+.chips{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;padding:4px;border-radius:12px;background:#17121f;border:1px solid var(--line)}
+.chips button{padding:7px 0;border:0;border-radius:8px;background:transparent;color:var(--muted);font-size:13px;font-weight:600;cursor:pointer;transition:background-color .15s,color .15s}
+.chips button:hover{color:var(--text,#eee)}
+.chips button[aria-checked=true]{background:#2c2240;color:var(--accent-2);box-shadow:inset 0 0 0 1px #6d5a92}

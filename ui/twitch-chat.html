@@ -12,6 +12,7 @@
   .line { flex:none; max-width:100%; box-sizing:border-box; overflow-wrap:anywhere; animation:in .18s ease-out both; }
   .line.gone { animation:out .2s ease-in both; }
   body[data-align=right] .line { text-align:right; }
+  body[data-top=true] #log { justify-content:flex-start; }
   .name { font-weight:700; color:var(--tone); }
   .sep { display:none; }
   .head { margin-right:.4em; }
@@ -76,6 +77,7 @@
     config = next;
     document.body.dataset.theme = config.chat.theme;
     document.body.dataset.align = config.chat.align;
+    document.body.dataset.top = String(config.chat.from_top === true);
     document.body.style.setProperty('--size', config.chat.font + 'px');
     if (!config.arrivals) log.querySelectorAll('.arrival').forEach(tag => tag.remove());
     if (!config.chat.badges) log.querySelectorAll('.badge, .badge-img').forEach(tag => tag.remove());
@@ -104,6 +106,8 @@
     log.append(row);
     while (log.children.length > 80) log.firstElementChild.remove();
     while (log.children.length > 1 && log.firstElementChild.getBoundingClientRect().bottom < 0) log.firstElementChild.remove();
+    // From the top, new lines would fall off the bottom: drop the oldest until the newest fits.
+    if (config.chat.from_top) while (log.children.length > 1 && log.scrollHeight > log.clientHeight) log.firstElementChild.remove();
     scheduleFade();
   }
 

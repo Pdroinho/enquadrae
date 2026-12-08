@@ -463,6 +463,7 @@ function Chat({ state, setState, reload }) {
           <Toggle label="Esconder bots" hint="Nightbot, StreamElements…" checked={chat.hide_bots} onChange={hide_bots => patch('chat', { hide_bots })}/>
           <Toggle label="Esconder comandos" hint="Mensagens que começam com !" checked={chat.hide_commands} onChange={hide_commands => patch('chat', { hide_commands })}/>
           <Toggle label="Alinhar à direita" checked={chat.align === 'right'} onChange={right => patch('chat', { align:right ? 'right' : 'left' })}/>
+          <Toggle label="Começar de cima" hint="Para chat no topo da tela: as mensagens descem a partir do alto" checked={chat.from_top === true} onChange={top => patch('chat', { from_top:top })}/>
         </Section>}
         <ChatWindow state={state} setState={setState} reload={reload} report={report}/>
       </div>
@@ -499,10 +500,11 @@ function ChatWindow({ state, setState, reload, report }) {
     <Slider label="Largura" value={prefs.width} min={280} max={580} unit=" px" onCommit={value => size('width', value)}/>
     <Slider label="Altura" value={prefs.height} min={190} max={560} unit=" px" onCommit={value => size('height', value)}/>
     <Slider label="Opacidade" value={prefs.opacity} min={40} max={100} unit="%" onCommit={value => size('opacity', value)}/>
-    <label className="select-row"><span><b>Sumir quando o chat parar</b><small>Volta sozinho na próxima mensagem</small></span>
-      <select value={prefs.inactivity} onChange={event => behavior({ inactivity:Number(event.target.value) })}>
-        {[10, 15, 25, 30, 45, 60, 90, 120, 0].map(sec => <option key={sec} value={sec}>{sec ? `depois de ${sec} s` : 'Nunca'}</option>)}
-      </select></label>
+    <div className="fade-row"><span><b>Sumir quando o chat parar</b><small>Volta sozinho na próxima mensagem</small></span>
+      <div className="chips" role="radiogroup" aria-label="Sumir quando o chat parar">
+        {[[0, 'Nunca'], [10, '10 s'], [25, '25 s'], [60, '1 min'], [120, '2 min']].map(([sec, label]) =>
+          <button type="button" key={sec} role="radio" aria-checked={prefs.inactivity === sec} onClick={() => behavior({ inactivity:sec })}>{label}</button>)}
+      </div></div>
     <Toggle label="Destacar quem chegou" hint="Primeira mensagem de cada pessoa" checked={prefs.arrivals} onChange={arrivals => behavior({ arrivals })}/>
   </Section>;
 }
@@ -816,9 +818,11 @@ function LockBar({ state, reload, compact }) {
 
 /* ---------- Primeira configuração ---------- */
 
-function Pick({ value, onChange, options }) {
-  return <div className="pick-list" role="radiogroup">
-    {options.map(option => <button type="button" key={option.id} role="radio" aria-checked={value === option.id} className="pick-card" onClick={() => onChange(option.id)}>
+function Pick({ value, onChange, options, multi = false }) {
+  const on = id => multi ? value.includes(id) : value === id;
+  const choose = id => onChange(!multi ? id : on(id) ? value.filter(v => v !== id) : [...value, id]);
+  return <div className={`pick-list ${multi ? 'multi' : ''}`} role={multi ? 'group' : 'radiogroup'}>
+    {options.map(option => <button type="button" key={option.id} role={multi ? 'checkbox' : 'radio'} aria-checked={on(option.id)} className="pick-card" onClick={() => choose(option.id)}>
       <span className={`logo-tile ${option.logo}`} aria-hidden="true">{option.logo === 'at' ? '@' : option.logo === 'enquadrae' ? <img src={logo} alt=""/> : <span className="brand"/>}</span>
       <span className="pick-body">
         <span className="pick-title"><b>{option.title}</b>{option.tag && <em>{option.tag}</em>}</span>
@@ -833,7 +837,9 @@ function Pick({ value, onChange, options }) {
 function Setup({ state, setState, reload, done }) {
   const [step, setStep] = useState(0);
   const [way, setWay] = useState('account');
-  const [where, setWhere] = useState('obs');
+  const [where, setWhere] = useState(['obs', 'screen']);
+  const inObs = where.includes('obs');
+  const onScreen = where.includes('screen');
   const [channel, setChannel] = useState('');
   const [password, setPassword] = useState('');
   const { notice, report, busy, run } = useAction();
@@ -887,7 +893,7 @@ function Setup({ state, setState, reload, done }) {
     localStorage.setItem('setup-done', '1');
     if (step === 4) {
       const now = await invoke('read_state').catch(() => state);
-      if (where === 'screen') {
+      if (onScreen) {
         if (!now?.opened) await invoke('show_chat', { input:'', demo:false }).catch(() => {});
         if (!now?.alerts?.[alertProvider === 'twitch' ? 3 : 0]?.opened) await invoke('show_alert', { provider:alertProvider, input:'' }).catch(() => {});
       }
@@ -959,15 +965,14 @@ function Setup({ state, setState, reload, done }) {
 
       {step === 3 && <>
         <h1>Onde vai aparecer?</h1>
-        <Pick value={where} onChange={setWhere} options={[
-          { id:'obs', logo:'obs', title:'No OBS', tag:'Para a live', text:'O chat e os alertas entram na sua cena sozinhos. Quem assiste vê.' },
-          { id:'screen', logo:'enquadrae', title:'Por cima do jogo', text:'Só você vê, no seu monitor. Bom para ler o chat enquanto joga.',
+        <p className="lead">Marque um ou os dois. Muita gente usa os dois: a live vê pelo OBS e você lê o chat por cima do jogo.</p>
+        <Pick multi value={where} onChange={setWhere} options={[
+          { id:'obs', logo:'obs', title:'Na live, pelo OBS', tag:'Quem assiste vê', text:'O chat e os alertas entram na sua cena sozinhos.' },
+          { id:'screen', logo:'enquadrae', title:'Por cima do jogo', tag:'Só você vê', text:'No seu monitor, para ler o chat enquanto joga.',
             limits:['O jogo precisa estar em janela sem bordas'] },
         ]}/>
         <div className="setup-nav"><button type="button" className="quiet" onClick={() => setStep(2)}><ArrowLeft size={16}/> Voltar</button>
-          {where === 'obs'
-            ? <button type="button" className="primary big" onClick={() => setStep(3.5)}>Continuar <ArrowRight size={17} weight="bold"/></button>
-            : <button type="button" className="primary big" disabled={busy} onClick={openOverlays}>Continuar <ArrowRight size={17} weight="bold"/></button>}</div>
+          <button type="button" className="primary big" disabled={busy || !where.length} onClick={inObs ? () => setStep(3.5) : openOverlays}>Continuar <ArrowRight size={17} weight="bold"/></button></div>
         <Hint notice={notice}/>
       </>}
 
@@ -987,9 +992,9 @@ function Setup({ state, setState, reload, done }) {
               {obs.error && <p className="hint error">{obs.error}</p>}
             </form>
           : <ol className="obs-steps">
-              <li><b>Abra o OBS</b> neste computador.</li>
-              <li>No menu de cima, clique em <kbd>Ferramentas</kbd> e depois em <kbd>Configurações do servidor WebSocket</kbd>.</li>
-              <li>Marque <kbd>Ativar servidor WebSocket</kbd> e clique em <kbd>OK</kbd>.</li>
+              <li><p><b>Abra o OBS</b> neste computador.</p></li>
+              <li><p>No menu de cima, clique em <kbd>Ferramentas</kbd> e depois em <kbd>Configurações do servidor WebSocket</kbd>.</p></li>
+              <li><p>Marque <kbd>Ativar servidor WebSocket</kbd> e clique em <kbd>OK</kbd>.</p></li>
             </ol>)}
         <Hint notice={notice}/>
         <div className="setup-nav"><button type="button" className="quiet" onClick={() => setStep(3)}><ArrowLeft size={16}/> Voltar</button>
@@ -1022,8 +1027,8 @@ function Setup({ state, setState, reload, done }) {
       {step === 4 && <>
         <span className="big-check"><Check size={44} weight="fill"/></span>
         <h1>Tudo pronto.</h1>
-        <p className="lead">{where === 'obs' && obs.status === 'on' ? 'O chat e os alertas já estão na sua cena do OBS. Posicione do jeito que quiser.'
-          : where === 'screen' ? 'Ao entrar no painel, o chat e os alertas aparecem na tela. Arraste para o lugar e clique em Travar tudo, ou aperte Ctrl + Shift + F9.' : 'Quando quiser, vá na aba OBS Studio para pôr tudo na cena.'}</p>
+        {inObs && <p className="lead">{obs.status === 'on' ? 'Na live: o chat e os alertas já estão na sua cena do OBS. Posicione do jeito que quiser.' : 'Na live: quando quiser, vá na aba OBS Studio para pôr tudo na cena.'}</p>}
+        {onScreen && <p className="lead">Na sua tela: ao entrar no painel, o chat e os alertas aparecem. Arraste para o lugar e clique em Travar tudo, ou aperte Ctrl + Shift + F9.</p>}
         <p className="helper center">Visual do chat, eventos dos alertas e o resto ficam nas abas do painel.</p>
         <button type="button" className="primary big" onClick={finish}>Ir para o painel <ArrowRight size={17} weight="bold"/></button>
       </>}

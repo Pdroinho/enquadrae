@@ -16,6 +16,8 @@ pub struct ChatLook {
     pub hide_bots: bool,
     pub hide_commands: bool,
     pub align: String,
+    /// Messages start at the top and grow down, for a chat placed high on the screen.
+    pub from_top: bool,
 }
 
 impl Default for ChatLook {
@@ -28,6 +30,7 @@ impl Default for ChatLook {
             hide_bots: true,
             hide_commands: false,
             align: "left".into(),
+            from_top: false,
         }
     }
 }
