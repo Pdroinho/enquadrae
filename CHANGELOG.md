@@ -2,6 +2,53 @@
 
 O desenvolvimento começou com o nome **Chat da Live**. Este histórico reúne as mudanças recuperadas do protótipo e dos instaladores locais. O código versionado no Git começa na versão 2.5.1.
 
+## 2.6.0
+
+**Linux**
+- Primeira versão para Linux, em AppImage e .deb.
+
+**Configuração inicial**
+- Primeira abertura guiada em 4 passos: conectar a conta, escolher onde aparece (OBS ou por cima do jogo), conectar o OBS e o LivePix. Cada opção mostra os limites antes da escolha.
+- As janelas só aparecem depois de terminar a configuração. Dá para refazer em **Configurar do zero**.
+
+**Contas**
+- **Entrar com a Twitch**: preenche o canal e libera follows e resgates de pontos nos alertas.
+- **Conectar Streamlabs**: login dentro do app, que encontra o link dos widgets sozinho. Um link só preenche chat, alertas e contador.
+
+**Chat próprio da Twitch**
+- Lê o chat só pelo nome do canal, sem widget, na tela e no OBS.
+- Selos oficiais da Twitch, inclusive os de inscrito do canal (com login).
+- Três temas limpos (Limpo, Caixa, Enquadraê) e aviso de primeira mensagem.
+- Corrige mensagens novas que sumiam quando a janela enchia.
+
+**Alertas próprios**
+- Follows, subs, presentes, bits, raids e resgates, com texto grande contornado.
+- Funciona sem login (pelo chat) e completo com login (EventSub).
+- Corrige os alertas do Streamlabs que não apareciam (link `/alert-box/v3`, redirecionamentos e mídia automática).
+
+**LivePix**
+- Cartão próprio com dois passos e botão que cola o link copiado. O alerta se ajusta ao tamanho da janela sem cortar.
+- Aparece na tela Início quando configurado e nunca é oferecido como fonte do OBS.
+
+**Som**
+- Uma chave só para o som dos alertas na sua tela, desligada por padrão, com explicação de por que o som pode sair duplicado na live (Áudio da área de trabalho do OBS).
+- Novo som dos alertas: um toque macio e característico, que fica mais curto e baixo quando muitos alertas chegam juntos.
+
+**OBS**
+- Procura o OBS sozinho, pede senha só quando precisa e põe o chat e os alertas na cena com um clique.
+
+**Janelas e uso diário**
+- Um botão **Travar tudo** e o atalho **Ctrl + Shift + F9** para todas as janelas.
+- Moldura igual no chat e nos alertas durante o ajuste. Travar não muda mais o tamanho e acontece com transição suave.
+- Lembra o que estava aberto, onde e se estava travado: na próxima abertura tudo volta pronto para a live.
+- Fechar o painel manda o app para a bandeja; abrir de novo não cria uma segunda cópia.
+- Janelas de sobreposição sem maximizar e minimizar.
+- Corrige a borda clássica do Windows que aparecia ao travar.
+
+**Painel**
+- Visual refeito: tela Início com interruptores grandes, troca de abas sem salto, logos oficiais das plataformas e nenhum emoji.
+- Só a aba aberta fica carregada, o que deixa o app mais leve.
+
 ## 2.5.2
 
 - Atualiza o ícone dos atalhos do Windows, incluindo o menu Iniciar e a barra de tarefas.

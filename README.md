@@ -1,20 +1,28 @@
 # Enquadraê
 
-Chat, alertas e audiência para lives no Windows. Use as sobreposições transparentes por cima do jogo ou copie os widgets para compor uma cena no OBS Studio.
+Chat, alertas e LivePix para lives, no Windows e no Linux. Use as janelas transparentes por cima do jogo ou ponha o chat e os alertas na cena do OBS Studio com um clique.
 
-## Download e versões
+## Download
 
-Baixe o instalador x64 e consulte as notas na [página de versões](https://github.com/Pdroinho/enquadrae/releases). As mudanças anteriores também estão no [histórico](CHANGELOG.md).
+Na [página de versões](https://github.com/Pdroinho/enquadrae/releases), baixe:
+
+- **Windows:** `enquadrae-<versão>-windows-x64-setup.exe`.
+- **Linux:** `enquadrae-<versão>-linux-x86_64.AppImage` (qualquer distribuição: marque como executável e abra) ou `enquadrae-<versão>-linux-amd64.deb` (Ubuntu, Debian, Mint, Pop!_OS).
+
+O que mudou em cada versão está no [histórico](CHANGELOG.md).
 
 ## Primeiros passos
 
-1. Execute o instalador x64 e abra **Enquadraê** pelo menu Iniciar.
-2. Em **Chat**, cole a URL do Chat Box do Streamlabs. Em **Alertas**, configure a Caixa de alertas e o Contador de espectadores do Streamlabs ou cole o link de incorporação do LivePix.
-3. Abra a janela desejada, arraste pela barra de título e trave a posição para liberar os cliques. **Ctrl + Shift + F9** alterna o travamento do chat.
+Na primeira abertura, o Enquadraê mostra uma configuração guiada em 4 passos:
 
-Os links e as posições são salvos no PC. As janelas de alertas do Enquadraê são silenciadas no WebView2. O app usa as mesmas configurações da versão experimental **Chat da Live** no mesmo perfil do Windows.
+1. **Conectar:** entre com a Twitch (recomendado), digite só o nome do canal ou conecte o Streamlabs. Cada opção mostra os limites antes da escolha.
+2. **Onde aparece:** no OBS ou por cima do jogo. No OBS, o app encontra o OBS sozinho e põe o chat e os alertas na cena.
+3. **LivePix:** cole o link do widget de Alertas, se usar.
+4. **Pronto:** as janelas abrem. Arraste para o lugar e use **Travar tudo** ou **Ctrl + Shift + F9**.
 
-O Chat Box reúne os chats das plataformas que você configurou no Streamlabs. O contador usa um widget separado. Os avisos de chegada dependem dos eventos que a fonte fornece. Trate as URLs dos widgets como credenciais e evite compartilhá-las em prints ou commits.
+O app lembra o que estava aberto, onde e se estava travado. Fechar o painel deixa o app na bandeja do sistema. O som dos alertas na sua tela vem desligado: o OBS grava todo som do PC, então o som da tela iria para a live em dobro.
+
+Trate os links dos widgets como senhas e evite mostrá-los em prints ou commits.
 
 ## OBS Studio
 
@@ -35,7 +43,7 @@ npx --yes --package @tauri-apps/cli@2.13.0 tauri build --bundles nsis --ci
 
 O painel usa React, Radix Tabs, Phosphor e Motion, com build local via Vite. O instalador NSIS sai em `target/release/bundle/nsis/`. A compilação local usa o WebView2 disponível no Windows. Em máquinas sem WebView2, o instalador baixa o bootstrapper oficial. O instalador distribuído sem certificado pode exibir o aviso do Windows para editores desconhecidos.
 
-O fluxo **Instalador Windows** também gera o instalador e a soma SHA-256 nos artefatos do GitHub Actions. Ao publicar uma tag de versão, o fluxo também envia esses arquivos ao GitHub Releases.
+O fluxo **Instaladores** do GitHub Actions gera o instalador do Windows e os pacotes do Linux, cada um com a soma SHA-256. Ao publicar uma tag de versão, ele envia todos à página de versões. Para compilar no Linux, instale `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` e `libxdo-dev` e rode `npx tauri build --bundles deb,appimage`.
 
 ## Criador
 

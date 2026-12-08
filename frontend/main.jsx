@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as Tabs from '@radix-ui/react-tabs';
-import { motion, useReducedMotion } from 'motion/react';
 import { ArrowUpRightIcon as ArrowUpRight } from '@phosphor-icons/react/dist/csr/ArrowUpRight';
 import { BellSimpleIcon as Bell } from '@phosphor-icons/react/dist/csr/BellSimple';
+import { SpeakerHighIcon as SpeakerOn } from '@phosphor-icons/react/dist/csr/SpeakerHigh';
+import { SpeakerSlashIcon as SpeakerOff } from '@phosphor-icons/react/dist/csr/SpeakerSlash';
 import { CaretDownIcon as ChevronDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { QuestionIcon as CircleHelp } from '@phosphor-icons/react/dist/csr/Question';
 import { ClipboardTextIcon as Clipboard } from '@phosphor-icons/react/dist/csr/ClipboardText';
@@ -23,7 +24,21 @@ import { XIcon as CloseIcon } from '@phosphor-icons/react/dist/csr/X';
 import { ChatsCircleIcon as ChatIcon } from '@phosphor-icons/react/dist/csr/ChatsCircle';
 import { ScreencastIcon as ObsIcon } from '@phosphor-icons/react/dist/csr/Screencast';
 import { HandCoinsIcon as LivePixIcon } from '@phosphor-icons/react/dist/csr/HandCoins';
+import { SignInIcon as SignIn } from '@phosphor-icons/react/dist/csr/SignIn';
+import { SignOutIcon as SignOut } from '@phosphor-icons/react/dist/csr/SignOut';
+import { SparkleIcon as Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
+import { HouseIcon as House } from '@phosphor-icons/react/dist/csr/House';
+import { PaletteIcon as Palette } from '@phosphor-icons/react/dist/csr/Palette';
+import { PlugsConnectedIcon as Plugs } from '@phosphor-icons/react/dist/csr/PlugsConnected';
+import { CheckCircleIcon as Check } from '@phosphor-icons/react/dist/csr/CheckCircle';
+import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { ArrowClockwiseIcon as Refresh } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { LightningIcon as Lightning } from '@phosphor-icons/react/dist/csr/Lightning';
+import { SpeakerHighIcon as Speaker } from '@phosphor-icons/react/dist/csr/SpeakerHigh';
+import { CaretRightIcon as CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import logo from '../ui/assets/enquadrae-mark.png';
+import { ArrowLeftIcon as ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowRightIcon as ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import emote from '../ui/assets/demo-emote.png';
 import './panel.css';
 
@@ -36,13 +51,14 @@ const providers = [
   { id:'streamlabs', title:'Streamlabs', description:'Follows, inscrições e eventos.', action:'Abrir alertas', size:'410 × 245 px', icon:Bell, dashboard:'Caixa de alertas' },
   { id:'livepix', title:'LivePix', description:'Notificações do seu widget de apoio.', action:'Abrir alertas', size:'410 × 245 px', icon:LivePixIcon },
   { id:'viewers', title:'Espectadores', description:'Audiência das plataformas selecionadas.', action:'Abrir contador', size:'410 × 100 px', icon:Eye, dashboard:'Contador no Streamlabs' },
+  { id:'twitch', title:'Twitch', description:'Follows, subs, bits, raids e pontos direto da Twitch.', action:'Abrir alertas', size:'410 × 245 px', icon:Sparkle, native:true },
 ];
 const samples = [
   ['twitch','Twitch','bia_online','Boa live!'],
-  ['youtube','YouTube','mari_live','Cheguei! 💚'],
+  ['youtube','YouTube','mari_live','Cheguei!'],
   ['kick','Kick','leo_joga','O áudio tá ótimo'],
   ['facebook','Facebook','cami_clips','Boa noite, chat!'],
-  ['x','X','gabs_live','Bora pra próxima 🎮'],
+  ['x','X','gabs_live','Bora pra próxima'],
 ];
 const labelError = error => typeof error === 'string' ? error : error?.message || 'Não consegui concluir a ação.';
 
@@ -63,6 +79,7 @@ function useOverlayState() {
     const subscriptions = [
       bridge.event.listen('overlay-state', event => apply(event.payload)),
       bridge.event.listen('overlay-closed', refresh),
+      bridge.event.listen('connect-result', event => window.dispatchEvent(new CustomEvent('enquadrae-connect', { detail:event.payload }))),
     ];
     for (const pending of subscriptions) pending.catch(err => { if (active) setError(labelError(err)); });
     void refresh();
@@ -184,158 +201,874 @@ function Preferences({ state, setState, reload, report }) {
   </details>;
 }
 
-function Chat({ state, setState, reload }) {
-  const [notice, setNotice] = useState({text:'Copie a URL do Chat Box no painel do Streamlabs.'});
+function useConnectNotices(report) {
+  useEffect(() => {
+    const listener = event => report(event.detail.text, event.detail.error);
+    window.addEventListener('enquadrae-connect', listener);
+    return () => window.removeEventListener('enquadrae-connect', listener);
+  });
+}
+
+function useAction(initial) {
+  const [notice, setNotice] = useState(initial ? { text:initial } : {});
   const [busy, setBusy] = useState(false);
-  const report = (text,error) => setNotice({text,error});
-  const link = useWidgetLink({provider:null,reload,report});
+  const report = (text, error) => setNotice({ text, error });
   async function run(action) {
     setBusy(true);
     try { await action(); }
-    catch (error) { report(labelError(error),true); }
+    catch (error) { report(labelError(error), true); }
     finally { setBusy(false); }
   }
+  return { notice, report, busy, run };
+}
+
+/* ---------- OBS (obs-websocket v5) ---------- */
+
+const obsStore = { socket:null, status:'off', version:'', scene:'', error:'', needsPassword:false, listeners:new Set(), pending:new Map(), id:0 };
+const obsEmit = () => obsStore.listeners.forEach(listener => listener({ ...obsStore }));
+const toBase64 = buffer => btoa(String.fromCharCode(...new Uint8Array(buffer)));
+const sha = async text => toBase64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+
+function obsRequest(requestType, requestData) {
+  return new Promise((resolve, reject) => {
+    const socket = obsStore.socket;
+    if (!socket || obsStore.status !== 'on') return reject('Conecte o OBS primeiro.');
+    const requestId = String(++obsStore.id);
+    obsStore.pending.set(requestId, { resolve, reject });
+    socket.send(JSON.stringify({ op:6, d:{ requestType, requestId, requestData } }));
+    setTimeout(() => { if (obsStore.pending.delete(requestId)) reject('O OBS não respondeu.'); }, 8000);
+  });
+}
+
+function obsConnect(port, password, quiet = false) {
+  obsStore.socket?.close();
+  obsStore.status = 'connecting'; obsStore.error = ''; obsEmit();
+  let socket;
+  try { socket = new WebSocket(`ws://127.0.0.1:${port}`); }
+  catch { obsStore.status = 'off'; obsStore.error = 'Porta inválida.'; obsEmit(); return; }
+  obsStore.socket = socket;
+  socket.onmessage = async event => {
+    const { op, d } = JSON.parse(event.data);
+    if (op === 0) {
+      const identify = { rpcVersion:1, eventSubscriptions:4 };
+      if (d.authentication) {
+        if (!password) { obsStore.needsPassword = true; obsStore.error = ''; obsEmit(); socket.close(); return; }
+        identify.authentication = await sha(await sha(password + d.authentication.salt) + d.authentication.challenge);
+      }
+      obsStore.version = d.obsWebSocketVersion;
+      socket.send(JSON.stringify({ op:1, d:identify }));
+    } else if (op === 2) {
+      obsStore.status = 'on'; obsStore.needsPassword = false; obsStore.error = ''; obsEmit();
+      obsRequest('GetCurrentProgramScene').then(scene => { obsStore.scene = scene.currentProgramSceneName || scene.sceneName; obsEmit(); }).catch(() => {});
+    } else if (op === 5 && d.eventType === 'CurrentProgramSceneChanged') {
+      obsStore.scene = d.eventData.sceneName; obsEmit();
+    } else if (op === 7) {
+      const waiting = obsStore.pending.get(d.requestId);
+      if (!waiting) return;
+      obsStore.pending.delete(d.requestId);
+      if (d.requestStatus.result) waiting.resolve(d.responseData || {});
+      else waiting.reject({ code:d.requestStatus.code, message:d.requestStatus.comment || 'O OBS recusou o pedido.' });
+    }
+  };
+  socket.onclose = event => {
+    if (obsStore.socket !== socket) return;
+    if (event.code === 4009) { obsStore.error = 'Senha errada. Confira em “Mostrar informações de conexão” no OBS.'; obsStore.needsPassword = true; }
+    else if (quiet) obsStore.error = '';
+    else if (obsStore.status === 'connecting' && !obsStore.error) obsStore.error = 'Não achei o OBS. Ele está aberto com o WebSocket ativado?';
+    obsStore.status = 'off'; obsStore.socket = null; obsEmit();
+  };
+}
+
+function useObs() {
+  const [obs, setObs] = useState({ ...obsStore });
+  useEffect(() => { obsStore.listeners.add(setObs); return () => obsStore.listeners.delete(setObs); }, []);
+  return obs;
+}
+
+async function addToObs({ name, url, width, height }) {
+  const scene = obsStore.scene;
+  const inputSettings = { url, width, height, reroute_audio:false, shutdown:false, restart_when_active:false };
+  try {
+    await obsRequest('CreateInput', { sceneName:scene, inputName:name, inputKind:'browser_source', inputSettings, sceneItemEnabled:true });
+    return `“${name}” adicionada à cena ${scene}.`;
+  } catch (error) {
+    if (error?.code !== 601) throw error.message || error;
+    // Already exists: refresh its URL and size, and make sure it is in the current scene.
+    await obsRequest('SetInputSettings', { inputName:name, inputSettings, overlay:true });
+    try { await obsRequest('CreateSceneItem', { sceneName:scene, sourceName:name, sceneItemEnabled:true }); }
+    catch { /* already in the scene */ }
+    return `“${name}” atualizada na cena ${scene}.`;
+  }
+}
+
+/* ---------- shared bits ---------- */
+
+function Toggle({ label, hint, checked, onChange, disabled }) {
+  return <label className="toggle">
+    <span><b>{label}</b>{hint && <small>{hint}</small>}</span>
+    <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)}/>
+    <i aria-hidden="true"/>
+  </label>;
+}
+
+function Slider({ label, value, min, max, step = 1, unit, onCommit }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => { if (draft !== value) onCommit(draft); };
+  return <label className="slider">
+    <span>{label}</span><output>{draft}{unit}</output>
+    <input type="range" min={min} max={max} step={step} value={draft} style={{ '--fill':`${(draft - min) / (max - min) * 100}%` }}
+      onChange={event => setDraft(Number(event.target.value))} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/>
+  </label>;
+}
+
+function Choice({ options, value, onChange, label, big }) {
+  return <div className={big ? 'choices big' : 'choices'} role="radiogroup" aria-label={label}>
+    {options.map(([id, title, note]) => <button type="button" key={id} role="radio" aria-checked={value === id} onClick={() => onChange(id)}>
+      <b>{title}</b>{note && <small>{note}</small>}{big && <i className="pick" aria-hidden="true"></i>}
+    </button>)}
+  </div>;
+}
+
+function Section({ title, icon:Icon, children, aside }) {
+  return <section className="panel-card">
+    <header><span className="card-icon"><Icon size={18} weight="duotone"/></span><h2>{title}</h2>{aside}</header>
+    {children}
+  </section>;
+}
+
+function useLook(state, setState, report) {
+  const look = state?.look;
+  async function patch(part, values) {
+    if (!look) return;
+    const next = { ...look, [part]:{ ...look[part], ...values } };
+    setState(prev => prev && { ...prev, look:next });
+    try { setState(await invoke('set_look', { look:next })); }
+    catch (error) { report(labelError(error), true); }
+  }
+  return [look, patch];
+}
+
+function Live({ src, label, children }) {
+  return <div className="live">
+    <div className="live-top"><span className="rec"/> {label}<span className="tag">Prévia ao vivo</span></div>
+    <div className="live-stage">
+      {src ? <iframe src={src} title={label} tabIndex={-1}/> : children}
+    </div>
+  </div>;
+}
+
+/* ---------- Início ---------- */
+
+function Step({ done, index, title, text, children }) {
+  return <li className="step" data-done={done}>
+    <span className="step-mark">{done ? <Check size={20} weight="fill"/> : index}</span>
+    <div><b>{title}</b><p>{text}</p></div>
+    <div className="step-action">{children}</div>
+  </li>;
+}
+
+function Home({ state, setState, reload, go }) {
+  const { notice, report, busy, run } = useAction();
+  const obs = useObs();
+  useConnectNotices(report);
+  const twitch = state?.twitch_login;
+  const alert = state?.alerts?.[3];
+  const pix = state?.alerts?.[1];
+  const chatReady = state?.source === 'twitch' ? Boolean(state?.twitch) : state?.saved;
+  const greeting = twitch ? `E aí, ${twitch}!` : 'Bora configurar sua live';
+  return <>
+    <div className="heading"><div><h1>{greeting}</h1><p>{twitch ? 'Tudo pronto para abrir o chat e os alertas.' : 'Três passos e acabou. Só o primeiro é obrigatório.'}</p></div>
+      <button type="button" className="quiet small" onClick={() => window.dispatchEvent(new Event('enquadrae-setup'))}>Configurar do zero</button></div>
+    <ol className="steps">
+      <Step index="1" done={Boolean(twitch)} title="Conectar a Twitch" text={twitch ? `Conectado como ${twitch}. Chat e alertas já sabem seu canal.` : 'Chat, follows, subs, bits, raids e pontos, sem copiar link nenhum.'}>
+        {twitch
+          ? <button type="button" className="quiet" disabled={busy} onClick={() => run(async () => setState(await invoke('twitch_logout')))}><SignOut size={15}/> Sair</button>
+          : <button type="button" className="twitch-login" disabled={busy || !state?.twitch_client} onClick={() => run(async () => { await invoke('twitch_login'); report('Entre na sua conta na janela da Twitch.'); })}><SignIn size={16}/> Entrar com a Twitch</button>}
+      </Step>
+      <Step index="2" done={Boolean(state?.saved)} title="Streamlabs (opcional)" text={state?.saved ? 'Widgets do Streamlabs prontos: chat multiplataforma, alertas e contador.' : 'Para juntar YouTube e Kick no chat ou usar seus alertas do Streamlabs.'}>
+        <button type="button" disabled={busy} onClick={() => run(async () => { await invoke('streamlabs_connect'); report('Abriu uma janela: entre na sua conta do Streamlabs. O resto é automático.'); })}>
+          {state?.saved ? <><Refresh size={15}/> Reconectar</> : <><SignIn size={15}/> Conectar</>}</button>
+      </Step>
+      <Step index="3" done={obs.status === 'on'} title="OBS Studio (opcional)" text={obs.status === 'on' ? `Conectado. Cena atual: ${obs.scene || '…'}.` : 'Coloca o chat e os alertas na sua cena com um clique.'}>
+        <button type="button" onClick={() => go('obs')}>{obs.status === 'on' ? 'Ver fontes' : 'Configurar'} <CaretRight size={14}/></button>
+      </Step>
+    </ol>
+    <Hint notice={notice}/>
+    <h2 className="section-title">Na sua tela</h2>
+    <div className="quick">
+      <ScreenSwitch icon={ChatIcon} title="Chat" on={Boolean(state?.opened)} ready={chatReady}
+        text={state?.opened ? 'Aparecendo na sua tela.' : chatReady ? 'Desligado. Clique para mostrar.' : 'Conecte uma conta primeiro.'}
+        detail={state?.source === 'twitch' ? `Twitch · ${state?.twitch || 'sem canal'}` : 'Streamlabs · várias plataformas'}
+        busy={busy} onToggle={() => run(async () => state?.opened ? await invoke('close_chat') : setState(await invoke('show_chat', { input:'', demo:false })))}
+        more={<button type="button" className="quiet small" onClick={() => go('chat')}>Mudar visual <ArrowRight size={14}/></button>}/>
+      <ScreenSwitch icon={Bell} title="Alertas" on={Boolean(alert?.opened)} ready={Boolean(state?.twitch)}
+        text={alert?.opened ? 'Esperando follows, subs e bits.' : state?.twitch ? 'Desligado. Clique para mostrar.' : 'Conecte a Twitch primeiro.'}
+        detail={twitch ? 'Todos os eventos da Twitch' : 'Subs, bits e raids'}
+        busy={busy} onToggle={() => run(async () => alert?.opened ? await invoke('close_alert', { provider:'twitch' }) : setState(await invoke('show_alert', { provider:'twitch', input:'' })))}
+        more={<>{alert?.opened && <button type="button" className="small" disabled={busy} onClick={() => run(() => invoke('alert_test', { provider:'twitch', kind:null }))}><Sparkle size={14}/> Testar um alerta</button>}
+          <button type="button" className="quiet small" onClick={() => go('alerts')}>Escolher eventos <ArrowRight size={14}/></button></>}/>
+      {pix?.saved && <ScreenSwitch icon={LivePixIcon} title="LivePix" on={Boolean(pix?.opened)} ready
+        text={pix?.opened ? 'Esperando doações.' : 'Desligado. Clique para mostrar.'}
+        detail="Só na sua tela, fora da imagem da live."
+        busy={busy} onToggle={() => run(async () => pix?.opened ? await invoke('close_alert', { provider:'livepix' }) : setState(await invoke('show_alert', { provider:'livepix', input:'' })))}
+        more={<button type="button" className="quiet small" onClick={() => go('alerts')}>Trocar link <ArrowRight size={14}/></button>}/>}
+    </div>
+    <LockBar state={state} reload={reload}/>
+  </>;
+}
+
+/* ---------- Chat ---------- */
+
+function Chat({ state, setState, reload }) {
+  const { notice, report, busy, run } = useAction();
+  const link = useWidgetLink({ provider:null, reload, report });
+  const [look, patch] = useLook(state, setState, report);
+  const twitch = state?.source === 'twitch';
+  const chat = look?.chat;
+  useConnectNotices(report);
   function show(demo) {
     return run(async () => {
-      setState(await invoke('show_chat',{input:demo ? '' : link.input,demo}));
+      setState(await invoke('show_chat', { input:demo ? '' : link.input, demo }));
       if (!demo) link.clear();
-      report(demo ? 'Exemplo aberto. Arraste pela barra da janela para mover.' : 'Chat aberto. Arraste pela barra da janela para mover.');
+      report('Arraste pela barra da janela e depois trave.');
     });
   }
+  const setSource = source => run(async () => setState(await invoke('chat_source', { source, channel:null })));
   return <>
-    <div className="heading"><div><h1>Chat da live</h1><p>Acompanhe as mensagens por cima do jogo.</p></div>
-      <Status active={state?.opened}>{state?.locked ? 'Travado' : state?.opened ? 'Aberto' : state?.saved ? 'Link salvo' : 'Aguardando link'}</Status>
-    </div>
-    <div className="chat-layout">
-      <div className="controls">
-        <section className="connection">
-          <div className="card-head"><div className="source-icon"><Link2 size={20} weight="duotone"/></div>
-            <div><h2>Streamlabs</h2><p>Caixa de chat</p></div>
-            <button type="button" className="quiet" onClick={() => run(() => invoke('dashboard'))} aria-label="Abrir Caixa de chat no Streamlabs"><ArrowUpRight size={17}/></button>
-          </div>
-          <form onSubmit={event => { event.preventDefault(); void show(false); }}>
-            <LinkField id="chat-url" saved={state?.saved} link={link} disabled={busy}/>
-            <Hint notice={notice}/>
-            <button className="primary wide" disabled={busy}><Play size={16} weight="fill"/>{busy ? 'Aguarde…' : 'Abrir chat'}</button>
-          </form>
-        </section>
-        <Preferences state={state} setState={setState} reload={reload} report={report}/>
-        <p className="helper"><Gamepad2 size={16}/> Use o jogo em janela sem bordas.</p>
+    <div className="heading"><div><h1>Chat</h1><p>Mensagens por cima do jogo e no OBS, do seu jeito.</p></div>
+      <Status active={state?.opened}>{state?.locked ? 'Travado' : state?.opened ? 'Na tela' : 'Fechado'}</Status></div>
+    <div className="split">
+      <div className="stack">
+        <Section title="Você faz live onde?" icon={Plugs}>
+          <Choice big label="Origem do chat" value={twitch ? 'twitch' : 'streamlabs'} onChange={setSource} options={[
+            ['twitch', 'Só a Twitch', 'Visual do Enquadraê. Mais leve.'], ['streamlabs', 'Várias plataformas', 'Twitch, YouTube e Kick juntos, pelo Streamlabs']]}/>
+          {twitch ? (state?.twitch_login
+            ? <p className="helper"><Check size={16} weight="fill" className="ok"/> Canal <b>{state.twitch}</b>, da sua conta.</p>
+            : <TwitchSource state={state} setState={setState} report={report} disabled={busy}/>)
+            : <>
+              <button type="button" className="connect-account" disabled={busy} onClick={() => run(async () => { await invoke('streamlabs_connect'); report('Abriu uma janela: entre na sua conta do Streamlabs. O resto é automático.'); })}>
+                <SignIn size={16}/> {state?.saved ? 'Reconectar Streamlabs' : 'Conectar Streamlabs'}</button>
+              {!state?.saved && <p className="helper">Abre uma janela para você entrar na sua conta. Depois o Enquadraê pega o chat, os alertas e o contador sozinho.</p>}
+              <details className="more"><summary>Prefiro colar o link</summary>
+                <LinkField id="chat-url" saved={state?.saved} link={link} disabled={busy}/></details>
+            </>}
+        </Section>
+        {twitch && chat && <Section title="Visual" icon={Palette}>
+          <Choice label="Tema" value={chat.theme} onChange={theme => patch('chat', { theme })} options={[
+            ['native', 'Limpo', 'Só o texto'], ['strip', 'Caixa', 'Fundo discreto'], ['sticker', 'Enquadraê', 'Borda lilás']]}/>
+          <Slider label="Tamanho da letra" value={chat.font} min={11} max={30} unit=" px" onCommit={font => patch('chat', { font })}/>
+          <Toggle label="Selos" hint="Mod, VIP, inscrito…" checked={chat.badges} onChange={badges => patch('chat', { badges })}/>
+          <Toggle label="Emotes extras" hint="7TV, BTTV e FFZ" checked={chat.emotes} onChange={emotes => patch('chat', { emotes })}/>
+          <Toggle label="Esconder bots" hint="Nightbot, StreamElements…" checked={chat.hide_bots} onChange={hide_bots => patch('chat', { hide_bots })}/>
+          <Toggle label="Esconder comandos" hint="Mensagens que começam com !" checked={chat.hide_commands} onChange={hide_commands => patch('chat', { hide_commands })}/>
+          <Toggle label="Alinhar à direita" checked={chat.align === 'right'} onChange={right => patch('chat', { align:right ? 'right' : 'left' })}/>
+        </Section>}
+        <ChatWindow state={state} setState={setState} reload={reload} report={report}/>
       </div>
-      <div className="preview-side">
-        <ChatPreview/>
-        <div className="preview-actions">
-          <button type="button" onClick={() => show(true)} disabled={busy}><Play size={15} weight="fill"/> Testar janela</button>
-          {state?.opened && <>
-            <button type="button" disabled={busy} onClick={() => run(async () => { await invoke('toggle_lock'); await reload(); })}>
-              {state.locked ? <Unlock size={15}/> : <Lock size={15}/>} {state.locked ? 'Destravar' : 'Travar'}
-            </button>
-            <button type="button" className="icon-button" aria-label="Fechar chat" disabled={busy} onClick={() => run(async () => { await invoke('close_chat'); report('Janela fechada.'); })}><CloseIcon size={16}/></button>
+      <div className="stack sticky">
+        <Live label={twitch ? 'Chat da Twitch' : 'Chat do Streamlabs'} src={twitch && state?.local_base ? `${state.local_base}/chat?demo=1` : null}><ChatPreview/></Live>
+        <div className="actions">
+          {state?.opened ? <>
+            <button type="button" disabled={busy} onClick={() => run(async () => { await invoke('close_chat'); report('Chat fechado.'); })}><CloseIcon size={16}/> Fechar</button>
+          </> : <>
+            <button type="button" className="primary" disabled={busy} onClick={() => show(false)}><Play size={16} weight="fill"/> Abrir chat</button>
+            <button type="button" disabled={busy} onClick={() => show(true)}>Testar janela</button>
           </>}
         </div>
-        {state?.shortcut && <p className="helper hotkey"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F9</kbd> trava ou libera os cliques.</p>}
+        <Hint notice={notice}/>
+        <p className="helper"><Gamepad2 size={16}/> Deixe o jogo em janela sem bordas para o chat ficar por cima.</p>
       </div>
     </div>
   </>;
 }
 
+function ChatWindow({ state, setState, reload, report }) {
+  const prefs = state?.prefs || fallback;
+  async function size(key, value) {
+    const values = { width:prefs.width, height:prefs.height, opacity:prefs.opacity, [key]:value };
+    try { await invoke('adjust', values); setState(prev => prev && { ...prev, prefs:{ ...prev.prefs, ...values } }); }
+    catch (error) { report(labelError(error), true); void reload().catch(() => {}); }
+  }
+  async function behavior(patch) {
+    const values = { inactivity:prefs.inactivity, arrivals:prefs.arrivals, ...patch };
+    try { await invoke('chat_behavior', values); setState(prev => prev && { ...prev, prefs:{ ...prev.prefs, ...values } }); }
+    catch (error) { report(labelError(error), true); }
+  }
+  return <Section title="Janela" icon={SlidersHorizontal}>
+    <Slider label="Largura" value={prefs.width} min={280} max={580} unit=" px" onCommit={value => size('width', value)}/>
+    <Slider label="Altura" value={prefs.height} min={190} max={560} unit=" px" onCommit={value => size('height', value)}/>
+    <Slider label="Opacidade" value={prefs.opacity} min={40} max={100} unit="%" onCommit={value => size('opacity', value)}/>
+    <label className="select-row"><span><b>Sumir quando o chat parar</b><small>Volta sozinho na próxima mensagem</small></span>
+      <select value={prefs.inactivity} onChange={event => behavior({ inactivity:Number(event.target.value) })}>
+        {[10, 15, 25, 30, 45, 60, 90, 120, 0].map(sec => <option key={sec} value={sec}>{sec ? `depois de ${sec} s` : 'Nunca'}</option>)}
+      </select></label>
+    <Toggle label="Destacar quem chegou" hint="Primeira mensagem de cada pessoa" checked={prefs.arrivals} onChange={arrivals => behavior({ arrivals })}/>
+  </Section>;
+}
+
+function TwitchSource({ state, setState, report, disabled }) {
+  const [channel, setChannel] = useState('');
+  async function save() {
+    if (!channel.trim()) return;
+    try { setState(await invoke('chat_source', { source:'twitch', channel })); setChannel(''); report('Canal salvo.'); }
+    catch (error) { report(labelError(error), true); }
+  }
+  return <div className="stack tight">
+    <button type="button" className="twitch-login" disabled={disabled || !state?.twitch_client}
+      onClick={() => invoke('twitch_login').then(() => report('Entre na sua conta na janela da Twitch.'), error => report(labelError(error), true))}>
+      <SignIn size={16}/> Entrar com a Twitch</button>
+    <details className="more"><summary>Só quero ler o chat de um canal</summary>
+      <div className="link-field">
+        <span className="brand twitch" aria-hidden="true"/>
+        <input aria-label="Canal da Twitch" disabled={disabled} value={channel} autoComplete="off" spellCheck="false"
+          placeholder={state?.twitch ? `${state.twitch} · digite outro para trocar` : 'nome do canal'}
+          onChange={event => setChannel(event.target.value)} onBlur={save}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void save(); } }}/>
+      </div></details>
+  </div>;
+}
+
+/* ---------- Alertas ---------- */
+
+const events = [['follow', 'Follows'], ['sub', 'Inscrições'], ['gift', 'Presentes'], ['bits', 'Bits'], ['raid', 'Raids'], ['points', 'Pontos']];
+
+function Alerts({ state, setState, reload }) {
+  const { notice, report, busy, run } = useAction();
+  const [look, patch] = useLook(state, setState, report);
+  const value = state?.alerts?.[3];
+  const alerts = look?.alerts;
+  const [frame] = useState(0);
+  const [source, setSourceRaw] = useState(() => localStorage.getItem('alert-source') || 'enquadrae');
+  const setSource = next => { localStorage.setItem('alert-source', next); setSourceRaw(next); };
+  const sl = state?.alerts?.[0];
+  const test = kind => value?.opened
+    ? run(() => invoke('alert_test', { provider:'twitch', kind }))
+    : run(async () => { setState(await invoke('show_alert', { provider:'twitch', input:'' })); setTimeout(() => invoke('alert_test', { provider:'twitch', kind }).catch(() => {}), 1200); });
+  return <>
+    <div className="heading"><div><h1>Alertas</h1><p>Alertas próprios do Enquadraê, direto da Twitch. Nada de widget.</p></div>
+      <Status active={value?.opened}>{value?.locked ? 'Travado' : value?.opened ? 'Na tela' : 'Fechado'}</Status></div>
+    {!state?.twitch && <div className="banner"><Sparkle size={18}/> Entre com a Twitch na aba Início para receber os alertas.</div>}
+    <div className="split">
+      <div className="stack">
+        <Section title="Quem mostra seus alertas?" icon={Sparkle}>
+          <Choice big label="Origem dos alertas" value={source} onChange={setSource} options={[
+            ['enquadrae', 'O Enquadraê', 'Pronto pra usar. Nada pra configurar.'], ['streamlabs', 'Meu Streamlabs', 'Usa os alertas que você já montou lá']]}/>
+        </Section>
+        {source === 'streamlabs' && <StreamlabsAlerts value={sl} setState={setState} reload={reload}/>}
+        {source === 'enquadrae' && alerts && <>
+          <Section title="Estilo" icon={Palette}>
+            <Slider label="Tamanho" value={alerts.scale} min={60} max={160} step={5} unit="%" onCommit={scale => patch('alerts', { scale })}/>
+            <Slider label="Tempo na tela" value={alerts.duration} min={3} max={20} unit=" s" onCommit={duration => patch('alerts', { duration })}/>
+          </Section>
+          <Section title="Quais eventos" icon={Bell}>
+            <div className="event-grid">{events.map(([id, label]) => <div className="event" key={id} data-on={alerts[id]}>
+              <Toggle label={label} hint={id === 'follow' || id === 'points' ? (state?.twitch_login ? null : 'Precisa do login') : null}
+                checked={alerts[id]} onChange={on => patch('alerts', { [id]:on })}/>
+              <button type="button" className="quiet small" disabled={busy || !state?.twitch} onClick={() => test(id)}>Testar</button>
+            </div>)}</div>
+            <Slider label="Bits mínimos para alertar" value={alerts.min_bits} min={1} max={1000} unit="" onCommit={min_bits => patch('alerts', { min_bits })}/>
+          </Section>
+        </>}
+        <LivePix value={state?.alerts?.[1]} reload={reload} setState={setState}/>
+        <ScreenSound state={state} setState={setState}/>
+        <details className="more widgets"><summary><Link2 size={16}/> Extras: contador de espectadores</summary>
+          <div className="providers">{providers.filter(item => item.id === 'viewers').map(item => <Provider key={item.id} item={item}
+            value={state?.alerts?.[providers.indexOf(item)]} setState={setState} reload={reload}/>)}</div>
+        </details>
+      </div>
+      {source === 'enquadrae' && <div className="stack sticky">
+        <Live label="Alertas" src={state?.local_base ? `${state.local_base}/alerts?demo=1&mute=1&v=${frame}` : null}/>
+        <div className="actions">
+          {value?.opened ? <>
+            <button type="button" className="primary" disabled={busy} onClick={() => test(null)}><Sparkle size={16}/> Testar na tela</button>
+            <button type="button" className="icon-button" aria-label="Fechar alertas" disabled={busy} onClick={() => run(() => invoke('close_alert', { provider:'twitch' }))}><CloseIcon size={16}/></button>
+          </> : <button type="button" className="primary" disabled={busy || !state?.twitch} onClick={() => run(async () => { setState(await invoke('show_alert', { provider:'twitch', input:'' })); report('Arraste para o lugar e clique em Travar tudo.'); })}><Play size={16} weight="fill"/> Mostrar na tela</button>}
+        </div>
+        <Hint notice={notice}/>
+        <p className="helper"><Speaker size={16}/> {state?.twitch_login ? `Conectado como ${state.twitch_login}: todos os eventos chegam.` : 'Sem login, só subs, bits e raids chegam pelo chat.'}</p>
+      </div>}
+    </div>
+  </>;
+}
+
+function StreamlabsAlerts({ value, setState, reload }) {
+  const { notice, report, busy, run } = useAction();
+  const link = useWidgetLink({ provider:'streamlabs', reload, report });
+  if (!value?.saved) return <section className="panel-card">
+    <p className="helper">Conecte sua conta e o Enquadraê pega sua Caixa de alertas sozinho.</p>
+    <button type="button" className="connect-account" disabled={busy} onClick={() => run(async () => { await invoke('streamlabs_connect'); report('Entre na sua conta na janela que abriu. O resto é automático.'); })}><SignIn size={16}/> Conectar Streamlabs</button>
+    <Hint notice={notice}/>
+  </section>;
+  return <section className="panel-card">
+    <p className="helper"><Check size={16} weight="fill" className="ok"/> Sua Caixa de alertas do Streamlabs está pronta.</p>
+    <div className="provider-actions">
+      {!value.opened ? <button type="button" className="primary" disabled={busy} onClick={() => run(async () => { setState(await invoke('show_alert', { provider:'streamlabs', input:'' })); report('Arraste para o lugar e clique em Travar tudo.'); })}><Play size={15} weight="fill"/> Mostrar na tela</button> : <>
+        <button type="button" disabled={busy} onClick={() => run(() => invoke('close_alert', { provider:'streamlabs' }))}><CloseIcon size={15}/> Fechar</button></>}
+      <button type="button" className="quiet" disabled={busy} onClick={() => run(() => invoke('alert_dashboard', { provider:'streamlabs' }))}>Editar no Streamlabs <ArrowUpRight size={14}/></button>
+    </div>
+    <p className="helper">Para testar, use o botão de teste no painel do Streamlabs.</p>
+    <Hint notice={notice}/>
+    <details className="more"><summary>Colar outro link</summary>
+      <form onSubmit={event => { event.preventDefault(); void run(async () => { setState(await invoke('show_alert', { provider:'streamlabs', input:link.input })); link.clear(); }); }}>
+        <LinkField id="streamlabs-url" link={link} saved disabled={busy}/>
+        <button className="small" disabled={busy || !link.input.trim()}>Usar este link</button>
+      </form></details>
+  </section>;
+}
+
 function Provider({ item, value, setState, reload }) {
-  const [notice, setNotice] = useState({});
-  const [busy, setBusy] = useState(false);
+  const { notice, report, busy, run } = useAction();
   const Icon = item.icon;
   const provider = item.id;
-  const report = (text,error) => setNotice({text,error});
-  const link = useWidgetLink({provider,reload,report});
-  async function run(action) {
-    setBusy(true);
-    try { await action(); }
-    catch (error) { report(labelError(error),true); }
-    finally { setBusy(false); }
-  }
-  return <section className="provider-row" aria-labelledby={`${provider}-heading`}>
-    <div className="card-head"><div className="source-icon"><Icon size={20} weight="duotone"/></div>
-      <div><h2 id={`${provider}-heading`}>{item.title}</h2><p>{item.description}</p></div>
-      <Status active={value?.opened}>{value?.locked ? 'Travado' : value?.opened ? 'Aberto' : value?.saved ? 'Link salvo' : 'Aguardando link'}</Status>
+  const link = useWidgetLink({ provider, reload, report });
+  return <section className="provider-row">
+    <div className="card-head"><div className="source-icon"><Icon size={18} weight="duotone"/></div>
+      <div><h2>{item.title}</h2><p>{item.description}</p></div>
+      <Status active={value?.opened}>{value?.locked ? 'Travado' : value?.opened ? 'Na tela' : value?.saved ? 'Pronto' : 'Sem link'}</Status>
     </div>
-    <form onSubmit={event => { event.preventDefault(); void run(async () => {
-      setState(await invoke('show_alert',{provider,input:link.input}));
-      link.clear();
-      report('Arraste pela barra e trave a posição.');
-    }); }}>
+    <form onSubmit={event => { event.preventDefault(); void run(async () => { setState(await invoke('show_alert', { provider, input:link.input })); link.clear(); }); }}>
       <LinkField id={`${provider}-url`} link={link} saved={value?.saved} disabled={busy}/>
       <div className="provider-actions">
-        {(!value?.opened || link.input.trim()) && <button className="primary" disabled={busy}><Play size={15} weight="fill"/>{value?.opened ? 'Trocar widget' : item.action}</button>}
+        {(!value?.opened || link.input.trim()) && <button className="primary" disabled={busy}><Play size={15} weight="fill"/>{value?.opened ? 'Trocar' : item.action}</button>}
         {value?.opened && <>
-          <button type="button" disabled={busy} onClick={() => run(async () => { await invoke('alert_lock',{provider}); await reload(); })}>{value.locked ? <Unlock size={15}/> : <Lock size={15}/>} {value.locked ? 'Mover' : 'Travar'}</button>
-          <button type="button" disabled={busy} onClick={() => run(async () => { await invoke('close_alert',{provider}); report(''); })}><CloseIcon size={15}/> Fechar</button>
+          <button type="button" disabled={busy} onClick={() => run(() => invoke('close_alert', { provider }))}><CloseIcon size={15}/> Fechar</button>
         </>}
-        {item.dashboard && <button type="button" className="quiet" disabled={busy} onClick={() => run(() => invoke('alert_dashboard',{provider}))}>{item.dashboard} <ArrowUpRight size={14}/></button>}
+        {item.dashboard && <button type="button" className="quiet" disabled={busy} onClick={() => run(() => invoke('alert_dashboard', { provider }))}>{item.dashboard} <ArrowUpRight size={14}/></button>}
       </div>
       <Hint notice={notice}/>
     </form>
   </section>;
 }
 
+function ScreenSound({ state, setState }) {
+  const { run } = useAction();
+  const on = state?.prefs?.screen_sound === true;
+  const set = value => run(async () => setState(await invoke('set_screen_sound', { on:value })));
+  return <Section title="Som na sua tela" icon={on ? SpeakerOn : SpeakerOff}>
+    <Toggle label={on ? 'Ligado' : 'Desligado'} hint={on ? 'Você ouve os alertas e o LivePix.' : 'Só você não ouve. A live continua igual.'} checked={on} onChange={set}/>
+    <details className="sound-faq">
+      <summary>Alerta tocando duas vezes na live? <ChevronDown size={14}/></summary>
+      <p>O OBS grava todo som do PC, então o som da sua tela vai junto. Desligue o som aqui, ou no OBS troque o <b>Áudio da área de trabalho</b> por <b>Captura de áudio de aplicativo</b> só do jogo.</p>
+    </details>
+  </Section>;
+}
+
+function LivePix({ value, reload, setState }) {
+  const { notice, report, busy, run } = useAction();
+  const link = useWidgetLink({ provider:'livepix', reload, report });
+  const [editing, setEditing] = useState(false);
+  const saved = Boolean(value?.saved) && !editing;
+  return <section className="livepix" data-on={Boolean(value?.opened)}>
+    <header>
+      <span className="logo-tile livepix-tile"><LivePixIcon size={24} weight="fill"/></span>
+      <div><h3>Doações do LivePix</h3><p>O alerta aparece <b>só na sua tela</b>, fora da imagem da live.</p></div>
+      {saved && <span className="lp-state">{value?.opened ? 'Ligado' : 'Pronto'}</span>}
+    </header>
+    {saved ? <div className="lp-actions">
+      {value?.opened
+        ? <button type="button" disabled={busy} onClick={() => run(() => invoke('close_alert', { provider:'livepix' }))}><CloseIcon size={15}/> Desligar</button>
+        : <button type="button" className="primary" disabled={busy} onClick={() => run(async () => setState(await invoke('show_alert', { provider:'livepix', input:'' })))}><Play size={15} weight="fill"/> Ligar na minha tela</button>}
+      <button type="button" className="quiet small" onClick={() => setEditing(true)}>Trocar link</button>
+    </div> : <ol className="lp-steps">
+      <li><span>1</span><div><p>Abra o LivePix. No widget de <b>Alertas</b>, clique no ícone de <b>link</b> e depois em <b>copiar</b>.</p>
+        <button type="button" className="small" disabled={busy} onClick={() => run(() => invoke('alert_dashboard', { provider:'livepix' }))}>Abrir LivePix <ArrowUpRight size={13}/></button></div></li>
+      <li><span>2</span><div><p>Volte aqui e clique em colar. Pronto.</p>
+        <div className="lp-paste">
+          <button type="button" className="primary" disabled={busy} onClick={async () => { await link.paste(); setEditing(false); }}>Colar link copiado</button>
+          <input ref={link.field} placeholder="ou cole aqui: widget.livepix.gg/embed/..." {...link.props} onBlur={async () => { await link.props.onBlur(); setEditing(false); }}/>
+        </div></div></li>
+    </ol>}
+    <Hint notice={notice}/>
+  </section>;
+}
+
+/* ---------- OBS ---------- */
+
 function Obs({ state }) {
-  const [notice, setNotice] = useState({text:'Salve a URL do widget em Chat ou Alertas para habilitar a cópia.'});
+  const obs = useObs();
+  const { notice, report, busy, run } = useAction();
+  const [port, setPort] = useState(4455);
+  const [password, setPassword] = useState('');
+  const saved = useRef({ port:4455, password:'' });
+  useEffect(() => {
+    if (!bridge) return;
+    invoke('obs_settings').then(value => { saved.current = value; setPort(value.port); setPassword(value.password); }).catch(() => {});
+  }, []);
+  // While this page is open and OBS is not connected, keep looking for it quietly.
+  useEffect(() => {
+    if (obs.status === 'on' || obs.needsPassword) return;
+    const timer = setInterval(() => { if (!document.hidden && obsStore.status === 'off') obsConnect(saved.current.port, saved.current.password, true); }, 4000);
+    return () => clearInterval(timer);
+  }, [obs.status, obs.needsPassword]);
   const prefs = state?.prefs || fallback;
+  const twitchChat = state?.source === 'twitch';
   const rows = [
-    { id:null, title:'Chat', size:`${prefs.width} × ${prefs.height} px`, saved:state?.saved, icon:Monitor },
-    ...providers.map((item,index) => ({ ...item, title:item.id === 'streamlabs' ? 'Alertas do Streamlabs' : item.title, saved:state?.alerts?.[index]?.saved })),
-  ];
-  async function copy(provider) {
-    try {
-      await invoke('copy_obs_source',{provider});
-      setNotice({text:'URL copiada. Cole no campo URL da fonte Navegador do OBS.'});
-    } catch (error) { setNotice({text:labelError(error),error:true}); }
+    { id:null, name:'Enquadraê · Chat', title:twitchChat ? 'Chat da Twitch' : 'Chat do Streamlabs', width:prefs.width, height:prefs.height, ready:twitchChat ? Boolean(state?.twitch) : state?.saved, icon:ChatIcon },
+    { id:'twitch', name:'Enquadraê · Alertas', title:'Alertas do Enquadraê', width:800, height:400, ready:Boolean(state?.twitch), icon:Sparkle },
+    { id:'streamlabs', name:'Enquadraê · Alertas Streamlabs', title:'Alertas do Streamlabs', width:800, height:600, ready:state?.alerts?.[0]?.saved, icon:Bell },
+    { id:'viewers', name:'Enquadraê · Espectadores', title:'Espectadores', width:410, height:100, ready:state?.alerts?.[2]?.saved, icon:Eye },
+  ].filter(row => row.ready);
+  function connect(event) {
+    event?.preventDefault();
+    const target = Number(port) || 4455;
+    run(async () => { await invoke('save_obs_settings', { port:target, password }); saved.current = { port:target, password }; obsConnect(target, password); });
   }
+  const add = row => run(async () => report(await addToObs({ name:row.name, url:await invoke('obs_source_url', { provider:row.id }), width:row.width, height:row.height })));
+  const copy = row => run(async () => { await invoke('copy_obs_source', { provider:row.id }); report(`Link copiado. No OBS: Fontes → + → Navegador, cole em URL e use ${row.width} × ${row.height}.`); });
+  const on = obs.status === 'on';
   return <>
-    <div className="heading"><div><h1>Fontes do OBS</h1><p>Adicione seus widgets à cena do OBS Studio.</p></div></div>
-    <div className="obs-card">
-      <div className="instruction"><CircleHelp size={19}/><p>No OBS, abra <strong>Fontes → + → Navegador</strong>. Cole a URL e use as dimensões indicadas.</p></div>
-      <ul className="obs-list">{rows.map(({ id, title, size, saved, icon:Icon }) => <li key={title}>
-        <div className="source-icon"><Icon size={19} weight="duotone"/></div><div><strong>{title}</strong><span>{size}</span></div>
-        <button type="button" disabled={!saved} onClick={() => copy(id)}><Copy size={15}/> Copiar URL</button>
-      </li>)}</ul>
+    <div className="heading"><div><h1>OBS Studio</h1><p>Coloque o chat e os alertas na sua cena.</p></div></div>
+    {on ? <div className="obs-bar"><i/><span>OBS conectado</span><span className="scene-chip">Cena atual: <b>{obs.scene || '…'}</b></span><small>Troque de cena no OBS para escolher onde as fontes entram.</small></div>
+      : <section className="obs-connect">
+        {obs.needsPassword ? <form onSubmit={connect}>
+          <h2>O OBS pediu a senha</h2>
+          <p>No OBS: <b>Ferramentas → Configurações do servidor WebSocket → Mostrar informações de conexão</b>. Copie a <b>Senha do servidor</b> e cole aqui.</p>
+          <div className="obs-pass">
+            <input type="password" autoFocus value={password} placeholder="Senha do servidor" autoComplete="off" onChange={event => setPassword(event.target.value)}/>
+            <button className="primary" disabled={busy || !password}>Conectar</button>
+          </div>
+          {obs.error && <p className="hint error" role="status">{obs.error}</p>}
+        </form> : <>
+          <div className="obs-wait"><span className="radar" aria-hidden="true"/><div><h2>Procurando o OBS…</h2><p>Abra o OBS neste PC. Se ele já estiver aberto, faça isto uma vez:</p></div></div>
+          <ol className="howto">
+            <li>No OBS, clique em <b>Ferramentas</b> → <b>Configurações do servidor WebSocket</b>.</li>
+            <li>Marque <b>Ativar servidor WebSocket</b> e clique em <b>OK</b>.</li>
+          </ol>
+          <p className="helper">Pronto: o Enquadraê conecta sozinho em alguns segundos. Se o OBS pedir senha, o campo aparece aqui.</p>
+        </>}
+        <details className="more"><summary>Avançado</summary>
+          <div className="obs-pass"><label className="port"><span>Porta</span><input inputMode="numeric" value={port} onChange={event => setPort(event.target.value.replace(/\D/g, '').slice(0, 5))}/></label>
+            <button type="button" disabled={busy} onClick={connect}>Tentar agora</button></div>
+        </details>
+      </section>}
+    <section className="panel-card">
+      <header><span className="card-icon"><ObsIcon size={18} weight="duotone"/></span><h2>Suas fontes</h2></header>
+      {rows.length ? <ul className="sources">{rows.map(row => { const Icon = row.icon; return <li key={row.name}>
+        <span className="card-icon"><Icon size={18} weight="duotone"/></span>
+        <div><b>{row.title}</b><small>{row.width} × {row.height}</small></div>
+        {on ? <button type="button" className="primary" disabled={busy} onClick={() => add(row)}><Plus size={15} weight="bold"/> Pôr na cena</button>
+          : <button type="button" disabled={busy} onClick={() => copy(row)}><Copy size={15}/> Copiar link</button>}
+      </li>; })}</ul> : <p className="helper">Conecte a Twitch ou o Streamlabs na aba Início e as fontes aparecem aqui.</p>}
       <Hint notice={notice}/>
-      <p className="helper"><VolumeX size={16}/> Para silenciar alertas no OBS, ative “Controlar áudio pelo OBS” na fonte e silencie-a no mixer.</p>
-    </div>
+      {!on && rows.length > 0 && <p className="helper">Sem conectar o OBS também funciona: copie o link e crie uma fonte <b>Navegador</b> no OBS.</p>}
+    </section>
   </>;
 }
 
-const tabs = [{value:'chat',label:'Chat',Icon:ChatIcon},{value:'alerts',label:'Alertas',Icon:Bell},{value:'obs',label:'OBS Studio',Icon:ObsIcon}];
+function ScreenSwitch({ icon:Icon, title, on, ready, text, detail, busy, onToggle, more }) {
+  return <article className="screen-switch" data-on={on}>
+    <button type="button" className="switch-hit" role="switch" aria-checked={on} disabled={busy || (!on && !ready)} onClick={onToggle}>
+      <span className="switch-icon"><Icon size={24} weight={on ? 'fill' : 'duotone'}/></span>
+      <span className="switch-copy"><b>{title}</b><span>{text}</span><small>{detail}</small></span>
+      <span className="big-toggle" aria-hidden="true"><i/></span>
+    </button>
+    <div className="switch-more">{more}</div>
+  </article>;
+}
+
+/* ---------- Travar tudo ---------- */
+
+function screenState(state) {
+  const open = [state?.opened && { locked:state.locked }, ...(state?.alerts || []).filter(item => item?.opened)].filter(Boolean);
+  return { open:open.length, editing:open.some(item => !item.locked) };
+}
+
+function LockBar({ state, reload, compact }) {
+  const { notice, busy, run } = useAction();
+  const { open, editing } = screenState(state);
+  const flip = () => run(async () => { await invoke('lock_all'); await reload(); });
+  const keys = state?.shortcut && <span className="keys"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F9</kbd></span>;
+  if (compact) return open ? <button type="button" className={`lock-pill ${editing ? 'editing' : ''}`} disabled={busy} onClick={flip}>
+    {editing ? <Lock size={16} weight="bold"/> : <Unlock size={16}/>}<span>{editing ? 'Travar tudo' : 'Ajustar tela'}</span>{keys}{state?.shortcut && <small className="pill-hint">Ctrl + Shift + F9</small>}</button> : null;
+  if (!open) return null;
+  return <section className={`lockbar ${editing ? 'editing' : ''}`}>
+    <span className="lock-icon">{editing ? <Unlock size={22} weight="bold"/> : <Lock size={22} weight="bold"/>}</span>
+    <div>
+      <b>{editing ? 'Modo ajuste ligado' : 'Tudo travado no lugar'}</b>
+      <p>{editing ? 'Arraste o chat e os alertas pela barra de cima até onde quiser. Depois, trave.' : 'Os cliques passam direto para o jogo. Para mudar algo de lugar, ligue o modo ajuste.'}</p>
+      {keys && <small>Atalho em qualquer lugar, até dentro do jogo: {keys}</small>}
+      <Hint notice={notice}/>
+    </div>
+    <button type="button" className={editing ? 'primary big' : 'big'} disabled={busy} onClick={flip}>{editing ? 'Travar tudo' : 'Ajustar posições'}</button>
+  </section>;
+}
+
+/* ---------- Primeira configuração ---------- */
+
+function Pick({ value, onChange, options }) {
+  return <div className="pick-list" role="radiogroup">
+    {options.map(option => <button type="button" key={option.id} role="radio" aria-checked={value === option.id} className="pick-card" onClick={() => onChange(option.id)}>
+      <span className={`logo-tile ${option.logo}`} aria-hidden="true">{option.logo === 'at' ? '@' : option.logo === 'enquadrae' ? <img src={logo} alt=""/> : <span className="brand"/>}</span>
+      <span className="pick-body">
+        <span className="pick-title"><b>{option.title}</b>{option.tag && <em>{option.tag}</em>}</span>
+        <span className="pick-text">{option.text}</span>
+        {option.limits && <span className="limits"><span>Limites</span>{option.limits.join('. ')}.</span>}
+      </span>
+      <i className="tick" aria-hidden="true"/>
+    </button>)}
+  </div>;
+}
+
+function Setup({ state, setState, reload, done }) {
+  const [step, setStep] = useState(0);
+  const [way, setWay] = useState('account');
+  const [where, setWhere] = useState('obs');
+  const [channel, setChannel] = useState('');
+  const [password, setPassword] = useState('');
+  const { notice, report, busy, run } = useAction();
+  const link = useWidgetLink({ provider:null, reload, report });
+  const obs = useObs();
+  useConnectNotices(report);
+  const pix = useWidgetLink({ provider:'livepix', reload, report });
+  const pixReady = Boolean(state?.alerts?.[1]?.saved);
+  // Start from a clean screen: the setup opens the windows itself at the right step.
+  useEffect(() => {
+    invoke('close_chat').catch(() => {});
+    for (const provider of ['twitch', 'streamlabs', 'livepix', 'viewers']) invoke('close_alert', { provider }).catch(() => {});
+  }, []);
+  const pixOn = () => setStep(4);
+
+  const connected = way === 'account' ? Boolean(state?.twitch_login)
+    : way === 'channel' ? Boolean(state?.twitch) && state?.source === 'twitch'
+    : Boolean(state?.saved);
+
+  // Keep knocking on OBS while its step is open.
+  useEffect(() => {
+    if (step !== 3.5 || where !== 'obs' || obs.status === 'on' || obs.needsPassword) return;
+    const knock = () => invoke('obs_settings').then(saved => { if (obsStore.status === 'off') obsConnect(saved.port, saved.password, true); }).catch(() => {});
+    knock();
+    const timer = setInterval(knock, 3000);
+    return () => clearInterval(timer);
+  }, [step, where, obs.status, obs.needsPassword]);
+
+  function chooseWay(next) {
+    setWay(next);
+    localStorage.setItem('alert-source', next === 'streamlabs' ? 'streamlabs' : 'enquadrae');
+  }
+  const saveChannel = () => run(async () => {
+    if (!channel.trim()) return;
+    setState(await invoke('chat_source', { source:'twitch', channel }));
+    setStep(3);
+  });
+  const useStreamlabs = () => run(async () => { setState(await invoke('chat_source', { source:'streamlabs', channel:null })); setStep(3); });
+
+  const chatProvider = null;
+  const alertProvider = way === 'streamlabs' ? 'streamlabs' : 'twitch';
+  const prefs = state?.prefs || fallback;
+  const putInObs = () => run(async () => {
+    await addToObs({ name:'Enquadraê · Chat', url:await invoke('obs_source_url', { provider:chatProvider }), width:prefs.width, height:prefs.height });
+    await addToObs({ name:way === 'streamlabs' ? 'Enquadraê · Alertas Streamlabs' : 'Enquadraê · Alertas', url:await invoke('obs_source_url', { provider:alertProvider }), width:800, height:way === 'streamlabs' ? 600 : 400 });
+    setStep(3.8);
+  });
+  // The windows only appear once the setup is over.
+  const openOverlays = () => setStep(3.8);
+  const finish = () => run(async () => {
+    localStorage.setItem('setup-done', '1');
+    if (step === 4) {
+      const now = await invoke('read_state').catch(() => state);
+      if (where === 'screen') {
+        if (!now?.opened) await invoke('show_chat', { input:'', demo:false }).catch(() => {});
+        if (!now?.alerts?.[alertProvider === 'twitch' ? 3 : 0]?.opened) await invoke('show_alert', { provider:alertProvider, input:'' }).catch(() => {});
+      }
+      if (now?.alerts?.[1]?.saved && !now.alerts[1].opened) await invoke('show_alert', { provider:'livepix', input:'' }).catch(() => {});
+    }
+    await reload();
+    done();
+  });
+
+  const total = 4;
+  return <div className="setup" role="dialog" aria-modal="true" aria-label="Configuração inicial">
+    <div className="setup-top">
+      <div className="wordmark"><img src={logo} alt="" width="30" height="30"/><span>Enquadraê</span></div>
+      {step > 0 && step < total && <ol className="dots" aria-label={`Passo ${step >= 3.8 ? 4 : Math.floor(step)} de ${total}`}>{[1, 2, 3, 4].map(n => <li key={n} data-on={n <= (step >= 3.8 ? 4 : step)}/>)}</ol>}
+      {step < total && <button type="button" className="quiet small" onClick={finish}>Pular</button>}
+    </div>
+    <div className="setup-body" key={step}>
+      {step === 0 && <>
+        <img className="hero-mark" src={logo} alt="" width="72" height="72"/>
+        <h1>Bora deixar sua live pronta.</h1>
+        <p className="lead">Chat e alertas por cima do jogo ou direto no OBS. São três passos e menos de um minuto.</p>
+        <button type="button" className="primary big" onClick={() => setStep(1)}>Começar <ArrowRight size={17} weight="bold"/></button>
+      </>}
+
+      {step === 1 && <>
+        <h1>Como você quer conectar?</h1>
+        <p className="lead">Escolha um jeito. Dá pra trocar depois.</p>
+        <Pick value={way} onChange={chooseWay} options={[
+          { id:'account', logo:'twitch', title:'Entrar com a minha Twitch', tag:'Recomendado', text:'Um clique e acabou. Chat, todos os alertas e os selos do seu canal.' },
+          { id:'channel', logo:'at', title:'Só digitar o nome do canal', text:'Sem login. Bom para testar ou ler o chat de outro canal.',
+            limits:['Alertas de follow e de pontos não chegam', 'Selos de inscrito do canal não aparecem'] },
+          { id:'streamlabs', logo:'streamlabs', title:'Usar meu Streamlabs', text:'Para quem faz live em várias plataformas ao mesmo tempo (Twitch, YouTube e Kick).',
+            limits:['Chat e alertas ficam com o visual do Streamlabs', 'Se o Streamlabs mudar algo, pode precisar conectar de novo'] },
+        ]}/>
+        <div className="setup-nav"><button type="button" className="quiet" onClick={() => setStep(0)}><ArrowLeft size={16}/> Voltar</button>
+          <button type="button" className="primary big" onClick={() => setStep(2)}>Continuar <ArrowRight size={17} weight="bold"/></button></div>
+      </>}
+
+      {step === 2 && <>
+        {way === 'account' && <>
+          <h1>{connected ? `Pronto, ${state.twitch_login}.` : 'Entre com a sua Twitch.'}</h1>
+          <p className="lead">{connected ? 'Sua conta está conectada.' : 'Abre uma janela da Twitch. Entre, clique em Autorizar e volte aqui.'}</p>
+          {connected ? <p className="done-line"><Check size={20} weight="fill"/> Conectado como <b>{state.twitch_login}</b></p>
+            : <button type="button" className="twitch-login big" disabled={busy || !state?.twitch_client}
+              onClick={() => run(() => invoke('twitch_login'))}><SignIn size={18}/> Entrar com a Twitch</button>}
+        </>}
+        {way === 'channel' && <>
+          <h1>Qual é o seu canal?</h1>
+          <p className="lead">O nome que aparece no link: twitch.tv/<b>seu_canal</b></p>
+          <form className="channel-form" onSubmit={event => { event.preventDefault(); saveChannel(); }}>
+            <span>@</span><input autoFocus value={channel} placeholder="seu_canal" autoComplete="off" spellCheck="false" onChange={event => setChannel(event.target.value)}/>
+          </form>
+        </>}
+        {way === 'streamlabs' && <>
+          <h1>{connected ? 'Streamlabs conectado.' : 'Conecte seu Streamlabs.'}</h1>
+          <p className="lead">{connected ? 'Achamos seu chat, seus alertas e o contador.' : 'Abre uma janela do Streamlabs. Entre na sua conta e o resto é automático.'}</p>
+          {connected ? <p className="done-line"><Check size={20} weight="fill"/> Widgets encontrados</p> : <>
+            <button type="button" className="connect-account big" disabled={busy} onClick={() => run(() => invoke('streamlabs_connect'))}><SignIn size={18}/> Conectar Streamlabs</button>
+            <details className="more"><summary>Prefiro colar um link de widget</summary>
+              <LinkField id="setup-link" link={link} saved={false} disabled={busy}/>
+              <p className="helper">Um link só basta (chat ou alertas). Os outros são preenchidos sozinhos.</p></details>
+          </>}
+        </>}
+        <Hint notice={notice}/>
+        <div className="setup-nav"><button type="button" className="quiet" onClick={() => setStep(1)}><ArrowLeft size={16}/> Voltar</button>
+          {way === 'channel' ? <button type="button" className="primary big" disabled={busy || !channel.trim()} onClick={saveChannel}>Continuar <ArrowRight size={17} weight="bold"/></button>
+            : <button type="button" className="primary big" disabled={busy || !connected} onClick={way === 'streamlabs' ? useStreamlabs : () => setStep(3)}>Continuar <ArrowRight size={17} weight="bold"/></button>}</div>
+      </>}
+
+      {step === 3 && <>
+        <h1>Onde vai aparecer?</h1>
+        <Pick value={where} onChange={setWhere} options={[
+          { id:'obs', logo:'obs', title:'No OBS', tag:'Para a live', text:'O chat e os alertas entram na sua cena sozinhos. Quem assiste vê.' },
+          { id:'screen', logo:'enquadrae', title:'Por cima do jogo', text:'Só você vê, no seu monitor. Bom para ler o chat enquanto joga.',
+            limits:['O jogo precisa estar em janela sem bordas'] },
+        ]}/>
+        <div className="setup-nav"><button type="button" className="quiet" onClick={() => setStep(2)}><ArrowLeft size={16}/> Voltar</button>
+          {where === 'obs'
+            ? <button type="button" className="primary big" onClick={() => setStep(3.5)}>Continuar <ArrowRight size={17} weight="bold"/></button>
+            : <button type="button" className="primary big" disabled={busy} onClick={openOverlays}>Continuar <ArrowRight size={17} weight="bold"/></button>}</div>
+        <Hint notice={notice}/>
+      </>}
+
+      {step === 3.5 && <>
+        <h1>{obs.status === 'on' ? 'OBS conectado.' : 'Agora, o OBS.'}</h1>
+        <p className="lead">{obs.status === 'on' ? 'Clique no botão e o chat e os alertas entram na cena que está aberta no OBS.' : 'Só precisa fazer isso uma vez. O Enquadraê percebe sozinho quando der certo.'}</p>
+        <div className={`obs-live ${obs.status === 'on' ? 'on' : ''}`}>
+          <span className="logo-tile obs" aria-hidden="true"><span className="brand"/></span>
+          <div><b>{obs.status === 'on' ? 'Conectado' : obs.needsPassword ? 'O OBS pediu senha' : 'Esperando o OBS…'}</b>
+            <small>{obs.status === 'on' ? <>Cena atual: <b>{obs.scene}</b></> : obs.needsPassword ? 'Cole a senha abaixo' : 'Siga os passos abaixo com o OBS aberto'}</small></div>
+          <i className="live-dot" aria-hidden="true"/>
+        </div>
+        {obs.status !== 'on' && (obs.needsPassword
+          ? <form className="obs-pass" onSubmit={event => { event.preventDefault(); run(async () => { const saved = await invoke('obs_settings'); await invoke('save_obs_settings', { port:saved.port, password }); obsConnect(saved.port, password); }); }}>
+              <input type="password" autoFocus value={password} placeholder="Senha do servidor" onChange={event => setPassword(event.target.value)}/>
+              <button className="primary" disabled={!password}>Conectar</button>
+              {obs.error && <p className="hint error">{obs.error}</p>}
+            </form>
+          : <ol className="obs-steps">
+              <li><b>Abra o OBS</b> neste computador.</li>
+              <li>No menu de cima, clique em <kbd>Ferramentas</kbd> e depois em <kbd>Configurações do servidor WebSocket</kbd>.</li>
+              <li>Marque <kbd>Ativar servidor WebSocket</kbd> e clique em <kbd>OK</kbd>.</li>
+            </ol>)}
+        <Hint notice={notice}/>
+        <div className="setup-nav"><button type="button" className="quiet" onClick={() => setStep(3)}><ArrowLeft size={16}/> Voltar</button>
+          {obs.status === 'on'
+            ? <button type="button" className="primary big" disabled={busy} onClick={putInObs}>Pôr na cena <ArrowRight size={17} weight="bold"/></button>
+            : <button type="button" className="quiet" onClick={() => setStep(3.8)}>Faço isso depois</button>}</div>
+      </>}
+
+      {step === 3.8 && <>
+        <span className="logo-tile livepix-tile hero-tile"><LivePixIcon size={34} weight="fill"/></span>
+        <h1>{pixReady ? 'LivePix conectado.' : 'Recebe Pix pelo LivePix?'}</h1>
+        <p className="lead">{pixReady ? 'Os alertas de doação vão aparecer só na sua tela, fora da imagem da live.'
+          : 'O Enquadraê mostra o alerta de doação só na sua tela, fora da imagem da live.'}</p>
+        {!pixReady && <ol className="lp-steps setup-steps">
+          <li><span>1</span><div><p>Abra o LivePix. No widget de <b>Alertas</b>, clique no ícone de <b>link</b> e depois em <b>copiar</b>.</p>
+            <button type="button" className="small" disabled={busy} onClick={() => run(() => invoke('alert_dashboard', { provider:'livepix' }))}>Abrir LivePix <ArrowUpRight size={13}/></button></div></li>
+          <li><span>2</span><div><p>Volte aqui e clique em colar.</p>
+            <div className="lp-paste">
+              <button type="button" className="primary" disabled={busy} onClick={pix.paste}>Colar link copiado</button>
+              <input ref={pix.field} placeholder="ou cole aqui: widget.livepix.gg/embed/..." {...pix.props}/>
+            </div></div></li>
+        </ol>}
+        <Hint notice={notice}/>
+        <div className="setup-nav"><button type="button" className="quiet" onClick={() => setStep(3)}><ArrowLeft size={16}/> Voltar</button>
+          {pixReady
+            ? <button type="button" className="primary big" disabled={busy} onClick={pixOn}>Continuar <ArrowRight size={17} weight="bold"/></button>
+            : <button type="button" className="quiet" onClick={() => setStep(4)}>Não uso LivePix</button>}</div>
+      </>}
+
+      {step === 4 && <>
+        <span className="big-check"><Check size={44} weight="fill"/></span>
+        <h1>Tudo pronto.</h1>
+        <p className="lead">{where === 'obs' && obs.status === 'on' ? 'O chat e os alertas já estão na sua cena do OBS. Posicione do jeito que quiser.'
+          : where === 'screen' ? 'Ao entrar no painel, o chat e os alertas aparecem na tela. Arraste para o lugar e clique em Travar tudo, ou aperte Ctrl + Shift + F9.' : 'Quando quiser, vá na aba OBS Studio para pôr tudo na cena.'}</p>
+        <p className="helper center">Visual do chat, eventos dos alertas e o resto ficam nas abas do painel.</p>
+        <button type="button" className="primary big" onClick={finish}>Ir para o painel <ArrowRight size={17} weight="bold"/></button>
+      </>}
+    </div>
+  </div>;
+}
+
+/* ---------- App ---------- */
+
+const tabs = [
+  { value:'home', label:'Início', Icon:House },
+  { value:'chat', label:'Chat', Icon:ChatIcon },
+  { value:'alerts', label:'Alertas', Icon:Bell },
+  { value:'obs', label:'OBS Studio', Icon:ObsIcon },
+];
+
+function Connections({ state }) {
+  const obs = useObs();
+  const items = [
+    ['Twitch', state?.twitch_login || 'desconectada', Boolean(state?.twitch_login)],
+    ['Streamlabs', state?.saved ? 'conectado' : 'opcional', Boolean(state?.saved)],
+    ['OBS', obs.status === 'on' ? 'conectado' : 'opcional', obs.status === 'on'],
+  ];
+  return <ul className="connections" aria-label="Conexões">
+    {items.map(([name, text, on]) => <li key={name} data-on={on}><i aria-hidden="true"/><b>{name}</b><span>{text}</span></li>)}
+  </ul>;
+}
 
 function App() {
   const model = useOverlayState();
-  const reduced = useReducedMotion();
-  const [panel, setPanel] = useState('chat');
+  const [panel, setPanel] = useState('home');
   const [socialError, setSocialError] = useState('');
-  const transition = { duration:reduced ? 0 : .2, ease:[.2,.75,.25,1] };
+  const [setup, setSetup] = useState(() => !localStorage.getItem('setup-done'));
+  useEffect(() => { const again = () => setSetup(true); window.addEventListener('enquadrae-setup', again); return () => window.removeEventListener('enquadrae-setup', again); }, []);
+  useEffect(() => {
+    if (!bridge) return;
+    invoke('obs_settings').then(saved => obsConnect(saved.port, saved.password, true)).catch(() => {});
+  }, []);
+  if (setup) return <Setup {...model} done={() => { setSetup(false); setPanel('home'); }}/>;
   return <Tabs.Root className="shell" value={panel} onValueChange={setPanel} orientation="vertical">
     <aside className="rail">
-      <div className="wordmark"><img src={logo} alt="" width="35" height="35"/><span>Enquadraê</span></div>
+      <div className="wordmark"><img src={logo} alt="" width="34" height="34"/><span>Enquadraê</span></div>
       <Tabs.List className="nav" aria-label="Áreas do Enquadraê">
-        {tabs.map(({value,label,Icon}) => <Tabs.Trigger key={value} value={value}><Icon size={20} weight="duotone"/>{label}</Tabs.Trigger>)}
+        {tabs.map(({ value, label, Icon }) => <Tabs.Trigger key={value} value={value}><Icon size={20} weight="duotone"/>{label}</Tabs.Trigger>)}
       </Tabs.List>
+      <LockBar compact state={model.state} reload={model.reload}/>
+      <Connections state={model.state}/>
       <div className="credit">
         <div className="credit-name"><Radio size={15}/> @Pdroinho</div>
         <div className="credit-links">
-          {[['twitch','Twitch'],['x','X']].map(([platform,label]) => <button type="button" className="quiet" key={platform}
-            onClick={() => invoke('creator_link',{platform}).catch(err => setSocialError(labelError(err)))}><span className={`brand ${platform}`} aria-hidden="true"/>{label}<ArrowUpRight size={13}/></button>)}
+          {[['twitch', 'Twitch'], ['x', 'X']].map(([platform, label]) => <button type="button" className="quiet" key={platform}
+            onClick={() => invoke('creator_link', { platform }).catch(err => setSocialError(labelError(err)))}><span className={`brand ${platform}`} aria-hidden="true"/>{label}<ArrowUpRight size={13}/></button>)}
         </div>
       </div>
     </aside>
     <main className="content">
-      {model.error && <Hint notice={{text:model.error,error:true}}/>}
-      {socialError && <Hint notice={{text:socialError,error:true}}/>}
-      {tabs.map(({value}) => <Tabs.Content key={value} value={value} forceMount hidden={panel !== value}>
-        <motion.div initial={false} animate={{opacity:panel === value ? 1 : 0,y:reduced || panel === value ? 0 : 4}} transition={transition}>
-          {value === 'chat' ? <Chat {...model}/> : value === 'obs' ? <Obs state={model.state}/> : <>
-            <div className="heading"><div><h1>Alertas e audiência</h1><p>Escolha quais widgets aparecem por cima do jogo.</p></div><Status><VolumeX size={14}/> Sem som</Status></div>
-            <div className="providers">{providers.map((item,index) => <Provider key={item.id} item={item}
-              value={model.state?.alerts?.[index]} setState={model.setState} reload={model.reload}/>)}</div>
-          </>}
-        </motion.div>
+      {model.error && <Hint notice={{ text:model.error, error:true }}/>}
+      {socialError && <Hint notice={{ text:socialError, error:true }}/>}
+      {tabs.filter(({ value }) => value === panel).map(({ value }) => <Tabs.Content key={value} value={value}>
+        <div className="tab-body">
+          {value === 'home' ? <Home {...model} go={setPanel}/>
+            : value === 'chat' ? <Chat {...model}/>
+            : value === 'alerts' ? <Alerts {...model}/>
+            : <Obs state={model.state}/>}
+        </div>
       </Tabs.Content>)}
     </main>
   </Tabs.Root>;

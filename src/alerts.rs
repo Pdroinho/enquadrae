@@ -5,7 +5,9 @@ use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
     AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
+#[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+#[cfg(windows)]
 use windows_core::Interface;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -14,16 +16,18 @@ pub enum Provider {
     Streamlabs,
     Livepix,
     Viewers,
+    Twitch,
 }
 
 impl Provider {
-    pub const ALL: [Self; 3] = [Self::Streamlabs, Self::Livepix, Self::Viewers];
+    pub const ALL: [Self; 4] = [Self::Streamlabs, Self::Livepix, Self::Viewers, Self::Twitch];
 
     pub(crate) fn index(self) -> usize {
         match self {
             Self::Streamlabs => 0,
             Self::Livepix => 1,
             Self::Viewers => 2,
+            Self::Twitch => 3,
         }
     }
 
@@ -32,6 +36,7 @@ impl Provider {
             Self::Streamlabs => "alerts-streamlabs",
             Self::Livepix => "alerts-livepix",
             Self::Viewers => "stream-viewers",
+            Self::Twitch => "alerts-twitch",
         }
     }
 
@@ -40,11 +45,15 @@ impl Provider {
             Self::Streamlabs => "Alertas do Streamlabs",
             Self::Livepix => "Alertas do LivePix",
             Self::Viewers => "Espectadores",
+            Self::Twitch => "Alertas da Twitch",
         }
     }
 
     pub(crate) fn parse_url(self, value: &str) -> Option<Url> {
         let url = Url::parse(value.trim()).ok()?;
+        if matches!(self, Self::Twitch) {
+            return self.allows_navigation(&url).then_some(url);
+        }
         if url.scheme() != "https"
             || url.port().is_some()
             || !url.username().is_empty()
@@ -61,38 +70,28 @@ impl Provider {
             }
             (provider @ (Self::Streamlabs | Self::Viewers), host) => {
                 let path = match host {
+                    // Streamlabs serves the same widget under /widgets/... and at the root,
+                    // e.g. /alert-box/v3/TOKEN, which is the current Alert Box link.
                     "streamlabs.com" | "www.streamlabs.com" => {
-                        url.path().strip_prefix("/widgets/")?
+                        let path = url.path().strip_prefix('/')?;
+                        path.strip_prefix("widgets/").unwrap_or(path)
                     }
                     "widgets.streamlabs.com" => url.path().strip_prefix('/')?,
                     _ => return None,
                 };
-                let (widget, suffix) = path
-                    .trim_end_matches('/')
-                    .split_once('/')
-                    .unwrap_or((path.trim_end_matches('/'), ""));
+                let path = path.trim_end_matches('/');
+                let (widget, suffix) = path.split_once('/').unwrap_or((path, ""));
                 let matches_widget = match provider {
                     Self::Viewers => {
                         matches!(widget, "viewer-count" | "viewer-counter" | "viewercount")
                     }
-                    _ => widget == "alert-box",
+                    _ => matches!(widget, "alert-box" | "alertbox"),
                 };
                 if !matches_widget {
                     return None;
                 }
-                let valid_id = |id: &str| {
-                    !id.is_empty()
-                        && id != "v1"
-                        && id
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || b"_-.~".contains(&byte))
-                };
-                let id = suffix.strip_prefix("v1/").unwrap_or(suffix);
-                if !(valid_id(id)
-                    || (id.is_empty()
-                        && url
-                            .query_pairs()
-                            .any(|(name, value)| name == "token" && valid_id(&value))))
+                if super::streamlabs_token(&url).is_none()
+                    || suffix.contains('/') && !is_version_path(suffix)
                 {
                     return None;
                 }
@@ -102,11 +101,30 @@ impl Provider {
         Some(url)
     }
 
+    /// Hosts this widget may redirect between while it loads.
+    pub(crate) fn allows_navigation(self, url: &Url) -> bool {
+        if matches!(self, Self::Twitch) {
+            return url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port() == Some(super::LOCAL_PORT)
+                && matches!(url.path(), "/alerts" | "/twitch-alerts");
+        }
+        url.scheme() == "https"
+            && match (self, url.host_str()) {
+                (Self::Livepix, Some(host)) => {
+                    host == "livepix.gg" || host.ends_with(".livepix.gg")
+                }
+                (_, Some(host)) => host == "streamlabs.com" || host.ends_with(".streamlabs.com"),
+                _ => false,
+            }
+    }
+
     fn invalid_link(self) -> &'static str {
         match self {
             Self::Streamlabs => "Copie a URL do widget Alert Box no painel do Streamlabs.",
             Self::Livepix => "Cole o link de incorporação do widget de alertas do LivePix.",
             Self::Viewers => "Copie a URL do widget Contador de espectadores no Streamlabs.",
+            Self::Twitch => "Entre com a Twitch ou informe o canal na aba Chat.",
         }
     }
 
@@ -117,7 +135,7 @@ impl Provider {
         let free = area.size.width.saturating_sub(size.width);
         let dx = match self {
             Self::Streamlabs => 28.min(free),
-            Self::Livepix => free / 2,
+            Self::Livepix | Self::Twitch => free / 2,
             Self::Viewers => free.saturating_sub(28),
         };
         let y = if matches!(self, Self::Viewers) {
@@ -127,6 +145,12 @@ impl Provider {
         };
         Some((area.position.x + dx as i32, area.position.y + y as i32))
     }
+}
+
+fn is_version_path(suffix: &str) -> bool {
+    suffix
+        .split_once('/')
+        .is_some_and(|(version, id)| version.starts_with('v') && !id.contains('/'))
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -143,10 +167,13 @@ pub struct Status {
     locked: bool,
 }
 
-pub fn statuses(app: &AppHandle, settings: &super::Settings) -> [Status; 3] {
+pub fn statuses(app: &AppHandle, settings: &super::Settings) -> [Status; 4] {
     let runtime = app.state::<Runtime>();
     Provider::ALL.map(|provider| Status {
-        saved: settings.alerts[provider.index()].secret.is_some(),
+        saved: match provider {
+            Provider::Twitch => settings.twitch.is_some(),
+            _ => settings.alerts[provider.index()].secret.is_some(),
+        },
         opened: app.get_webview_window(provider.label()).is_some(),
         locked: app.get_webview_window(provider.label()).is_some()
             && runtime.alert_locked[provider.index()].load(Ordering::Relaxed),
@@ -159,9 +186,10 @@ pub fn alert_dashboard(window: WebviewWindow, provider: Provider) -> Result<(), 
     let dashboard = match provider {
         Provider::Streamlabs => "https://streamlabs.com/dashboard#/alertbox",
         Provider::Viewers => "https://streamlabs.com/dashboard#/widgets/viewercount",
-        Provider::Livepix => return Err("O link do LivePix vem do painel do seu widget.".into()),
+        Provider::Livepix => "https://dashboard.livepix.gg/widgets",
+        Provider::Twitch => "https://dashboard.twitch.tv/",
     };
-    open::that_detached(dashboard).map_err(|_| "Não consegui abrir o painel do Streamlabs.".into())
+    open::that_detached(dashboard).map_err(|_| "Não consegui abrir o navegador.".into())
 }
 
 #[tauri::command]
@@ -175,35 +203,50 @@ pub async fn alert_clipboard(window: WebviewWindow, provider: Provider) -> Resul
         .ok_or_else(|| provider.invalid_link().into())
 }
 
-fn show_position_guide(overlay: &WebviewWindow, locked: bool) {
+pub fn show_position_guide(overlay: &WebviewWindow, locked: bool) {
     let javascript = if locked {
-        "document.getElementById('chat-live-alert-guide')?.remove();"
+        "document.getElementById('chat-live-alert-guide')?.remove();".to_owned()
     } else {
-        r#"
-        if (document.body && !document.getElementById('chat-live-alert-guide')) {
+        let name = if overlay.label() == super::OVERLAY { "Chat" } else { "Alertas" };
+        format!(
+            r#"
+        if (document.body && !document.getElementById('chat-live-alert-guide')) {{
             const guide = document.createElement('div');
             guide.id = 'chat-live-alert-guide';
-            guide.textContent = 'Arraste pela barra e trave a posição no Enquadraê';
-            guide.style.cssText = 'all:initial;position:fixed;left:10px;right:10px;bottom:10px;z-index:2147483647;pointer-events:none;padding:7px 10px;border-radius:6px;border:1px dashed #d4c0ff;background:#171423dc;color:#f3edff;text-align:center;font:12px Segoe UI,sans-serif';
+            guide.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;box-sizing:border-box;border:2px dashed #cdb6ff;background:#cdb6ff12;font:600 12px Segoe UI,sans-serif;color:#1a1324';
+            const tag = (text, css) => {{ const el = document.createElement('div'); el.textContent = text; el.style.cssText = 'all:initial;position:absolute;padding:4px 9px;border-radius:6px;background:#cdb6ff;color:#1a1324;font:700 12px Segoe UI,sans-serif;' + css; guide.append(el); }};
+            tag('{name}', 'left:8px;top:8px');
+            tag('Arraste pela barra de cima para mover', 'left:50%;top:50%;transform:translate(-50%,-50%);background:#171423e6;color:#f3edff;font-weight:600;white-space:nowrap');
+            tag('Ctrl + Shift + F9 trava', 'right:8px;bottom:8px;background:#171423e6;color:#f3edff');
             document.body.append(guide);
-        }
+        }}
         "#
+        )
     };
-    let _ = overlay.eval(javascript);
+    let _ = overlay.eval(&javascript);
 }
 
-fn mute_webview(overlay: &WebviewWindow) -> Result<(), String> {
+pub fn mute_webview(overlay: &WebviewWindow, mute: bool) -> Result<(), String> {
     let (sender, receiver) = mpsc::sync_channel(1);
     overlay
         .with_webview(move |view| {
             // The browser starts on about:blank. Mute the native audio channel before navigation.
+            #[cfg(windows)]
             let muted = unsafe {
                 view.controller()
                     .CoreWebView2()
                     .and_then(|core| core.cast::<ICoreWebView2_8>())
-                    .and_then(|core| core.SetIsMuted(true))
+                    .and_then(|core| core.SetIsMuted(mute))
             }
             .is_ok();
+            #[cfg(target_os = "linux")]
+            let muted = {
+                use webkit2gtk::WebViewExt;
+                view.inner().set_is_muted(mute);
+                true
+            };
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let muted = { let _ = (&view, mute); true };
             let _ = sender.send(muted);
         })
         .map_err(|_| "Não consegui configurar o áudio dos alertas.")?;
@@ -211,6 +254,31 @@ fn mute_webview(overlay: &WebviewWindow) -> Result<(), String> {
         Ok(true) => Ok(()),
         _ => Err("Não consegui silenciar o widget. A janela não foi aberta.".into()),
     }
+}
+
+fn plays_sound(app: &tauri::AppHandle, provider: Provider) -> bool {
+    matches!(provider, Provider::Twitch | Provider::Livepix)
+        && app.state::<Runtime>().settings.lock().expect("settings lock").prefs.screen_sound
+}
+
+/// One switch for every sound the overlays on screen make. OBS sources are not affected.
+#[tauri::command]
+pub async fn set_screen_sound(window: WebviewWindow, on: bool) -> Result<super::Snapshot, String> {
+    ensure_sender(&window)?;
+    let app = window.app_handle();
+    {
+        let runtime = app.state::<Runtime>();
+        let mut settings = runtime.settings.lock().expect("settings lock");
+        settings.prefs.screen_sound = on;
+        super::persist(app, &settings)?;
+    }
+    for provider in [Provider::Twitch, Provider::Livepix] {
+        if let Some(overlay) = app.get_webview_window(provider.label()) {
+            let _ = mute_webview(&overlay, !on);
+        }
+    }
+    super::publish(app);
+    Ok(super::snapshot(app))
 }
 
 #[tauri::command]
@@ -230,7 +298,19 @@ pub async fn show_alert(
     let (position, url) = {
         let settings = runtime.settings.lock().expect("settings lock");
         let config = &settings.alerts[index];
-        let url = if input.trim().is_empty() {
+        let url = if matches!(provider, Provider::Twitch) {
+            if !runtime.local_pages.load(Ordering::Relaxed) {
+                return Err(format!(
+                    "A porta local {} está ocupada. Reinicie o Enquadraê.",
+                    super::LOCAL_PORT
+                ));
+            }
+            settings
+                .twitch
+                .as_deref()
+                .map(super::twitch_alerts_url)
+                .and_then(|url| Url::parse(&url).ok())
+        } else if input.trim().is_empty() {
             config
                 .secret
                 .as_deref()
@@ -251,24 +331,39 @@ pub async fn show_alert(
     } else {
         position
     };
+    // A destroyed window keeps its label for a moment; wait so the new one can take it.
+    for _ in 0..40 {
+        if app.get_webview_window(provider.label()).is_none() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     runtime.alert_locked[index].store(false, Ordering::Relaxed);
     let blank = Url::parse("about:blank").expect("about:blank URL");
     let overlay = WebviewWindowBuilder::new(app, provider.label(), WebviewUrl::External(blank))
         .title(format!("{} • Arraste para mover", provider.title()))
-        .inner_size(410.0, if matches!(provider, Provider::Viewers) { 100.0 } else { 245.0 })
+        .inner_size(
+            if matches!(provider, Provider::Livepix) { 420.0 } else { 410.0 },
+            match provider { Provider::Viewers => 100.0, Provider::Livepix => 315.0, _ => 245.0 },
+        )
         .visible(false).focused(false).always_on_top(true).skip_taskbar(true)
-        .transparent(true).shadow(false).resizable(false)
+        .transparent(true).shadow(false).resizable(false).maximizable(false).minimizable(false)
         .background_color(tauri::window::Color(0, 0, 0, 0))
-        .on_navigation(move |target| target.as_str() == "about:blank" || provider.parse_url(target.as_str()).is_some())
+        .additional_browser_args(super::BROWSER_ARGS)
+        .on_navigation(move |target| target.as_str() == "about:blank" || provider.allows_navigation(target))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_page_load(move |overlay, payload| {
-            if payload.event() != PageLoadEvent::Finished || provider.parse_url(payload.url().as_str()).is_none() { return; }
+            if payload.event() != PageLoadEvent::Finished || !provider.allows_navigation(payload.url()) { return; }
             let _ = overlay.eval("document.documentElement.style.setProperty('background','transparent','important');document.body?.style.setProperty('background','transparent','important');");
+            // LivePix lays its alert out for an 800 × 600 source: shrink it to fit the window.
+            if matches!(provider, Provider::Livepix) {
+                let _ = overlay.eval("(()=>{const fit=()=>document.documentElement.style.zoom=String(innerWidth/800);fit();addEventListener('resize',fit);})()");
+            }
             let runtime = overlay.app_handle().state::<Runtime>();
             show_position_guide(&overlay, runtime.alert_locked[index].load(Ordering::Relaxed));
         })
         .build().map_err(|_| "Não consegui criar a janela de alertas.")?;
-    if let Err(error) = mute_webview(&overlay) {
+    // The app's own alerts and LivePix follow the "sound on my screen" switch;
+    // the other widgets always stay muted.
+    if let Err(error) = mute_webview(&overlay, !plays_sound(app, provider)) {
         let _ = overlay.close();
         return Err(error);
     }
@@ -280,7 +375,10 @@ pub async fn show_alert(
         let _ = overlay.close();
         return Err("Não consegui abrir o widget de alertas.".into());
     }
-    super::save_widget_url(app, Some(provider), &url)?;
+    if !matches!(provider, Provider::Twitch) {
+        super::save_widget_url(app, Some(provider), &url)?;
+    }
+    super::remember_session(app, Some(provider), Some(false));
     super::publish(app);
     Ok(super::snapshot(app))
 }
@@ -303,8 +401,35 @@ pub fn alert_lock(window: WebviewWindow, provider: Provider) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub fn alert_test(
+    window: WebviewWindow,
+    provider: Provider,
+    kind: Option<String>,
+) -> Result<(), String> {
+    ensure_sender(&window)?;
+    let overlay = window
+        .app_handle()
+        .get_webview_window(provider.label())
+        .ok_or("Abra a janela de alertas primeiro.")?;
+    overlay
+        .eval(&format!(
+            "window.enquadraeTest?.({})",
+            kind.filter(|kind| {
+                matches!(
+                    kind.as_str(),
+                    "follow" | "sub" | "gift" | "bits" | "raid" | "points"
+                )
+            })
+            .map(|kind| format!("'{kind}'"))
+            .unwrap_or_default()
+        ))
+        .map_err(|_| "Não consegui mostrar o alerta de teste.".into())
+}
+
+#[tauri::command]
 pub fn close_alert(window: WebviewWindow, provider: Provider) -> Result<(), String> {
     ensure_sender(&window)?;
+    super::remember_session(window.app_handle(), Some(provider), None);
     if let Some(overlay) = window.app_handle().get_webview_window(provider.label()) {
         overlay
             .close()
@@ -337,6 +462,12 @@ mod tests {
         assert!(labs
             .parse_url("https://widgets.streamlabs.com/alert-box/v1/demo")
             .is_some());
+        assert!(labs
+            .parse_url("https://streamlabs.com/alert-box/v3/ABC123")
+            .is_some());
+        assert!(labs
+            .parse_url("https://streamlabs.com/alert-box/v3/ABC123/extra")
+            .is_none());
         assert!(labs
             .parse_url("https://streamlabs.com/widgets/chat-box/v1/demo")
             .is_none());

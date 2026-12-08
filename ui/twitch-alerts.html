@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alertas da Twitch · Enquadraê</title>
+<style>
+  html, body { margin:0; height:100%; background:transparent; overflow:hidden; }
+  body { --scale:1; display:grid; place-items:center; color:#fff;
+    font:700 16px/1.1 Bahnschrift, "Segoe UI", "Segoe UI Emoji", sans-serif; font-stretch:condensed; }
+  #stage { transform:scale(var(--scale)); }
+  .card { max-width:min(520px, 92vw); }
+  .kind { font-size:15px; font-weight:600; }
+  .name { font-size:46px; font-weight:700; text-transform:uppercase; letter-spacing:-.01em; line-height:.95; overflow-wrap:anywhere; }
+  .action { font-size:22px; font-weight:600; margin-top:2px; }
+  .detail { margin-top:8px; font:500 15px/1.3 "Segoe UI", "Segoe UI Emoji", sans-serif; overflow-wrap:anywhere; }
+
+  /* Adesivo: flat color block, hard black outline and offset shadow, a little crooked. */
+  body[data-style=sticker] .card { padding:14px 20px 16px; background:var(--tone); color:#111; border:3px solid #111;
+    box-shadow:7px 7px 0 #111; transform:rotate(-2deg); animation:stamp .32s steps(1,end) both, settle .32s cubic-bezier(.3,.7,.4,1) both; }
+  body[data-style=sticker] .kind { display:inline-block; padding:2px 8px 3px; margin-bottom:8px; background:#111; color:var(--tone); }
+  body[data-style=sticker] .detail { color:#111; border-top:2px solid #111; padding-top:7px; }
+
+  /* Faixa: lower third, dark slab with a solid color edge that wipes in. */
+  body[data-style=bar] { place-items:end start; }
+  body[data-style=bar] #stage { transform-origin:left bottom; margin:0 0 24px 24px; }
+  body[data-style=bar] .card { padding:12px 22px 13px 18px; background:#0e0e10; border-left:10px solid var(--tone);
+    animation:wipe .38s cubic-bezier(.7,0,.2,1) both; }
+  body[data-style=bar] .kind { color:var(--tone); margin-bottom:3px; }
+  body[data-style=bar] .action { color:#cfcfd4; }
+  body[data-style=bar] .detail { color:#e9e9ee; }
+
+  /* Só texto: big outlined type straight on top of the game. */
+  body[data-style=plain] .card { text-align:center; animation:rise .3s cubic-bezier(.2,.7,.2,1) both; }
+  body[data-style=plain] .card * { paint-order:stroke fill; -webkit-text-stroke:6px #000; }
+  body[data-style=plain] .kind { color:var(--tone); font-size:18px; }
+  body[data-style=plain] .name { font-size:56px; }
+  body[data-style=plain] .detail { -webkit-text-stroke:4px #000; font-weight:700; }
+
+  .card.leaving { animation:out .22s ease-in both !important; }
+  @keyframes stamp { 0% { opacity:0; } 1% { opacity:1; } }
+  @keyframes settle { from { transform:rotate(-6deg) scale(1.25); } }
+  @keyframes wipe { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0 0 0 0); } }
+  @keyframes rise { from { opacity:0; transform:translateY(16px); } }
+  @keyframes out { to { opacity:0; transform:translateY(8px); } }
+  @media (prefers-reduced-motion: reduce) { .card, .card.leaving { animation:none !important; } }
+</style>
+</head>
+<body data-style="plain">
+<main id="stage" aria-live="polite"></main>
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const demo = params.get('demo') === '1';
+  const mute = params.get('mute') === '1';
+  let channel = '';
+  let look = { duration:6, scale:100, follow:true, sub:true, gift:true, bits:true, raid:true, points:true, min_bits:1, sound:true, style:'plain' };
+  const filters = { follow:'follow', sub:'sub', gift:'gift', bits:'bits', raid:'raid', points:'points' };
+  let audio;
+  // Assinatura sonora: um "plim" macio de kalimba, sempre a mesma quarta subindo
+  // (a marca do Enquadraê). Eventos maiores só ganham uma nota a mais, nunca mais volume.
+  let lastChime = 0;
+  function pluck(at, frequency, level) {
+    const body = audio.createOscillator(), shine = audio.createOscillator();
+    const gain = audio.createGain(), shineGain = audio.createGain(), filter = audio.createBiquadFilter();
+    body.type = 'sine'; shine.type = 'sine';
+    body.frequency.value = frequency; shine.frequency.value = frequency * 3.01;
+    filter.type = 'lowpass'; filter.frequency.value = 2400;
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.linearRampToValueAtTime(level, at + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.9);
+    shineGain.gain.setValueAtTime(level * 0.18, at);
+    shineGain.gain.exponentialRampToValueAtTime(0.0001, at + 0.12);
+    body.connect(gain); shine.connect(shineGain).connect(gain);
+    gain.connect(filter).connect(echo);
+    filter.connect(audio.destination);
+    body.start(at); shine.start(at); body.stop(at + 1); shine.stop(at + 0.2);
+  }
+  let echo;
+  function chime(tone) {
+    if (mute || !look.sound) return;
+    try {
+      if (!audio) {
+        audio = new AudioContext();
+        // Eco curto e baixo: dá ar ao som sem virar sino.
+        const delay = audio.createDelay(), back = audio.createGain(), wet = audio.createGain();
+        delay.delayTime.value = 0.16; back.gain.value = 0.22; wet.gain.value = 0.18;
+        echo = audio.createGain();
+        echo.connect(delay).connect(back).connect(delay);
+        delay.connect(wet).connect(audio.destination);
+      }
+      // Muitos alertas seguidos: toca uma nota só e mais baixo.
+      const now = audio.currentTime, busy = now - lastChime < 2.5;
+      lastChime = now;
+      const motif = { follow:[0], points:[0], bits:[0], sub:[0, 5], gift:[0, 5, 12], raid:[-5, 0, 5] }[tone] || [0];
+      const notes = busy ? [motif[motif.length - 1]] : motif;
+      const level = busy ? 0.035 : 0.07;
+      notes.forEach((step, index) => pluck(now + index * 0.11, 587.33 * Math.pow(2, step / 12), level));
+    } catch {}
+  }
+  const stage = document.getElementById('stage');
+  const queue = [];
+  let showing = false;
+  let retry = 1000;
+  const tones = { sub:'#b98bff', gift:'#ff6fae', raid:'#3ee0c0', bits:'#ffcf3a', follow:'#9cf04a', points:'#5cc8ff', info:'#e8e8e8' };
+
+  function enqueue(alert) {
+    if (filters[alert.tone] && !look[filters[alert.tone]]) return;
+    if (alert.tone === 'bits' && alert.amount < look.min_bits) return;
+    queue.push(alert);
+    if (queue.length > 30) queue.shift();
+    if (!showing) next();
+  }
+
+  function next() {
+    const alert = queue.shift();
+    if (!alert) { showing = false; return; }
+    showing = true;
+    const card = document.createElement('section');
+    card.className = 'card';
+    card.style.setProperty('--tone', tones[alert.tone] || tones.info);
+    const kind = document.createElement('div');
+    kind.className = 'kind';
+    kind.textContent = alert.kind;
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = alert.name;
+    const action = document.createElement('div');
+    action.className = 'action';
+    action.textContent = alert.action;
+    card.append(kind, name, action);
+    if (alert.detail) {
+      const detail = document.createElement('div');
+      detail.className = 'detail';
+      detail.textContent = alert.detail;
+      card.append(detail);
+    }
+    const duration = look.duration * 1000 + Math.min(4000, (alert.detail || '').length * 30);
+    stage.replaceChildren(card);
+    chime(alert.tone);
+    setTimeout(() => {
+      card.classList.add('leaving');
+      setTimeout(() => { card.remove(); next(); }, 230);
+    }, duration);
+  }
+
+  function parseTags(raw) {
+    const tags = {};
+    for (const pair of raw.split(';')) {
+      const at = pair.indexOf('=');
+      tags[pair.slice(0, at)] = pair.slice(at + 1).replace(/\\s/g, ' ').replace(/\\:/g, ';').replace(/\\\\/g, '\\');
+    }
+    return tags;
+  }
+
+  const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+  const tier = plan => plan === '2000' ? ' (nível 2)' : plan === '3000' ? ' (nível 3)' : plan === 'Prime' ? ' com Prime' : '';
+  const giftBatches = new Map();
+
+  function onLine(line) {
+    let tags = {};
+    if (line.startsWith('@')) {
+      const space = line.indexOf(' ');
+      tags = parseTags(line.slice(1, space));
+      line = line.slice(space + 1);
+    }
+    if (line.startsWith('PING')) { socket.send('PONG' + line.slice(4)); return; }
+    const notice = /^:\S+ USERNOTICE #\S+(?: :(.*))?$/.exec(line);
+    if (notice) {
+      const name = tags['display-name'] || tags.login || 'Alguém';
+      const text = notice[1] || '';
+      const months = Number(tags['msg-param-cumulative-months'] || 0);
+      switch (tags['msg-id']) {
+        case 'sub':
+          enqueue({ kind:'Inscrição', tone:'sub', name, action:`se inscreveu${tier(tags['msg-param-sub-plan'])}!`, detail:text });
+          break;
+        case 'resub':
+          enqueue({ kind:'Renovação', tone:'sub', name, action:`renovou${tier(tags['msg-param-sub-plan'])}!`, detail:[months ? `${plural(months, 'mês', 'meses')} de inscrição` : '', text].filter(Boolean).join(' · ') });
+          break;
+        case 'submysterygift': {
+          const count = Number(tags['msg-param-mass-gift-count'] || 1);
+          giftBatches.set(tags['user-id'], count);
+          setTimeout(() => giftBatches.delete(tags['user-id']), 60000);
+          enqueue({ kind:'Presente', tone:'gift', name, action:`presenteou ${plural(count, 'inscrição', 'inscrições')}!` });
+          break;
+        }
+        case 'subgift': {
+          // Gifts from a batch arrive one by one after the batch notice: count them once.
+          const left = giftBatches.get(tags['user-id']);
+          if (left) { giftBatches.set(tags['user-id'], left - 1); break; }
+          enqueue({ kind:'Presente', tone:'gift', name, action:`deu uma inscrição para ${tags['msg-param-recipient-display-name'] || 'alguém'}!` });
+          break;
+        }
+        case 'raid':
+          enqueue({ kind:'Raid', tone:'raid', name:tags['msg-param-displayName'] || name, action:`chegou com ${plural(Number(tags['msg-param-viewerCount'] || 0), 'pessoa', 'pessoas')}!` });
+          break;
+        case 'giftpaidupgrade':
+        case 'primepaidupgrade':
+          enqueue({ kind:'Inscrição', tone:'sub', name, action:'continuou a inscrição!' });
+          break;
+      }
+      return;
+    }
+    const message = /^:(\w+)!\S+ PRIVMSG #\S+ :(.*)$/.exec(line);
+    if (message && Number(tags.bits) > 0) {
+      const text = message[2].replace(/\b[a-z]+\d+\b/gi, '').replace(/\s+/g, ' ').trim();
+      enqueue({ kind:'Bits', tone:'bits', name:tags['display-name'] || message[1], amount:Number(tags.bits), action:`mandou ${plural(Number(tags.bits), 'bit', 'bits')}!`, detail:text });
+    }
+  }
+
+  let socket;
+  function connect() {
+    socket = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+    socket.onopen = () => {
+      retry = 1000;
+      socket.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+      socket.send('PASS SCHMOOPIIE');
+      socket.send('NICK justinfan' + Math.floor(10000 + Math.random() * 80000));
+      if (channel) socket.send('JOIN #' + channel);
+    };
+    socket.onmessage = event => event.data.split('\r\n').filter(Boolean).forEach(onLine);
+    socket.onclose = () => {
+      setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 30000);
+    };
+  }
+
+  // With a Twitch login, EventSub delivers follows and the other events officially.
+  const tierName = tier => tier === '2000' ? ' (nível 2)' : tier === '3000' ? ' (nível 3)' : '';
+  function onEvent(type, e) {
+    const name = e.user_name || 'Anônimo';
+    switch (type) {
+      case 'channel.follow':
+        enqueue({ kind:'Follow', tone:'follow', name, action:'começou a seguir!' }); break;
+      case 'channel.subscribe':
+        if (!e.is_gift) enqueue({ kind:'Inscrição', tone:'sub', name, action:`se inscreveu${tierName(e.tier)}!` });
+        break;
+      case 'channel.subscription.message':
+        enqueue({ kind:'Renovação', tone:'sub', name, action:`renovou${tierName(e.tier)}!`, detail:[e.cumulative_months ? `${plural(e.cumulative_months, 'mês', 'meses')} de inscrição` : '', e.message?.text].filter(Boolean).join(' · ') });
+        break;
+      case 'channel.subscription.gift':
+        enqueue({ kind:'Presente', tone:'gift', name:e.is_anonymous ? 'Anônimo' : name, action:`presenteou ${plural(e.total, 'inscrição', 'inscrições')}!` });
+        break;
+      case 'channel.cheer':
+        enqueue({ kind:'Bits', tone:'bits', name:e.is_anonymous ? 'Anônimo' : name, amount:e.bits, action:`mandou ${plural(e.bits, 'bit', 'bits')}!`, detail:(e.message || '').replace(/\b[a-z]+\d+\b/gi, '').replace(/\s+/g, ' ').trim() });
+        break;
+      case 'channel.raid':
+        enqueue({ kind:'Raid', tone:'raid', name:e.from_broadcaster_user_name, action:`chegou com ${plural(e.viewers, 'pessoa', 'pessoas')}!` }); break;
+      case 'channel.channel_points_custom_reward_redemption.add':
+        enqueue({ kind:'Pontos', tone:'points', name, action:`resgatou ${e.reward?.title || 'uma recompensa'}!`, detail:e.user_input }); break;
+    }
+  }
+
+  function eventSub(session, url = 'wss://eventsub.wss.twitch.tv/ws') {
+    const ws = new WebSocket(url);
+    const me = session.user_id;
+    const subscriptions = [
+      ['channel.follow', '2', { broadcaster_user_id:me, moderator_user_id:me }],
+      ['channel.subscribe', '1', { broadcaster_user_id:me }],
+      ['channel.subscription.message', '1', { broadcaster_user_id:me }],
+      ['channel.subscription.gift', '1', { broadcaster_user_id:me }],
+      ['channel.cheer', '1', { broadcaster_user_id:me }],
+      ['channel.raid', '1', { to_broadcaster_user_id:me }],
+      ['channel.channel_points_custom_reward_redemption.add', '1', { broadcaster_user_id:me }],
+    ];
+    let replaced = false;
+    ws.onmessage = async event => {
+      const data = JSON.parse(event.data);
+      const kind = data.metadata?.message_type;
+      if (kind === 'session_welcome' && url.endsWith('/ws')) {
+        const results = await Promise.all(subscriptions.map(([type, version, condition]) =>
+          fetch('https://api.twitch.tv/helix/eventsub/subscriptions', {
+            method:'POST',
+            headers:{ 'Client-Id':session.client_id, Authorization:'Bearer ' + session.token, 'Content-Type':'application/json' },
+            body:JSON.stringify({ type, version, condition, transport:{ method:'websocket', session_id:data.payload.session.id } }),
+          }).then(reply => reply.status)));
+        if (results.includes(401)) {
+          enqueue({ kind:'Login', tone:'info', name:'Twitch', action:'login expirou', detail:'Entre com a Twitch de novo no Enquadraê.' });
+          ws.close();
+        }
+      } else if (kind === 'notification') {
+        onEvent(data.payload.subscription.type, data.payload.event);
+      } else if (kind === 'session_reconnect') {
+        replaced = true;
+        eventSub(session, data.payload.session.reconnect_url);
+        setTimeout(() => ws.close(), 2000);
+      }
+    };
+    ws.onclose = () => {
+      if (replaced) return;
+      setTimeout(() => eventSub(session), retry);
+      retry = Math.min(retry * 2, 30000);
+    };
+    ws.onopen = () => { retry = 1000; };
+  }
+
+  async function start() {
+    let session = null;
+    try { session = await (await fetch('/twitch-session', { cache:'no-store' })).json(); } catch {}
+    if (session?.token && session.login === channel) eventSub(session);
+    else connect();
+    if (params.get('test') === '1') window.enquadraeTest();
+  }
+
+  const samples = [
+    { kind:'Novo seguidor', tone:'follow', name:'mari_live', action:'começou a seguir!' },
+    { kind:'Inscrição', tone:'sub', name:'LeoJoga', action:'se inscreveu!', detail:'3 meses de inscrição · bora!' },
+    { kind:'Bits', tone:'bits', name:'Gabs', amount:500, action:'mandou 500 bits!', detail:'Toma essa energia' },
+    { kind:'Presente', tone:'gift', name:'cami_clips', action:'presenteou 5 inscrições!' },
+    { kind:'Raid', tone:'raid', name:'Bia_Online', action:'chegou com 42 pessoas!' },
+    { kind:'Pontos', tone:'points', name:'Gabs', action:'resgatou Hidratar!' },
+  ];
+  let sample = 0;
+  window.enquadraeTest = kind => {
+    const pick = kind ? samples.find(item => item.tone === kind) : samples[sample++ % samples.length];
+    queue.push({ ...pick });
+    if (!showing) next();
+  };
+
+  function apply(config) {
+    look = { ...look, ...(config.alerts || {}) };
+    document.body.dataset.style = look.style;
+    document.body.style.setProperty('--scale', look.scale / 100);
+  }
+
+  async function poll() {
+    try {
+      const config = await (await fetch('/look', { cache:'no-store' })).json();
+      apply(config);
+      const next = (config.channel || '').toLowerCase();
+      if (!demo && next !== channel) location.reload();
+    } catch {}
+    setTimeout(poll, 2000);
+  }
+
+  fetch('/look', { cache:'no-store' }).then(reply => reply.json()).then(config => {
+    apply(config);
+    channel = (config.channel || '').toLowerCase();
+    if (demo) {
+      window.enquadraeTest();
+      setInterval(() => window.enquadraeTest(), (look.duration + 2) * 1000);
+    } else if (/^\w{2,25}$/.test(channel)) {
+      void start();
+    } else {
+      enqueue({ kind:'Configurar', tone:'info', name:'Twitch', action:'não conectada', detail:'Entre com a Twitch no Enquadraê.' });
+    }
+  }).catch(() => {}).finally(() => setTimeout(poll, 2000));
+})();
+</script>
+</body>
+</html>

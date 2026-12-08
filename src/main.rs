@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alerts;
+mod connect;
+mod look;
 
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::ptr;
 use std::{
     fs,
     path::PathBuf,
-    ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -17,6 +20,7 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB},
@@ -26,6 +30,10 @@ const DASHBOARD: &str = "https://streamlabs.com/dashboard#/widgets/chat-box";
 const HOTKEY: &str = "Ctrl+Shift+F9";
 const OVERLAY: &str = "chat-overlay";
 const WIDGET_STYLE: &str = include_str!("../ui/widget-presentation.js");
+/// Every WebView2 in the app shares one environment, so all windows must pass the same
+/// arguments. The defaults keep Tauri's flags and let alert media play without a click.
+pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
+const LOCAL_PORT: u16 = 47_895;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -36,6 +44,7 @@ struct Preferences {
     position: Option<(i32, i32)>,
     inactivity: u32,
     arrivals: bool,
+    screen_sound: bool,
 }
 
 impl Default for Preferences {
@@ -47,6 +56,7 @@ impl Default for Preferences {
             position: None,
             inactivity: 25,
             arrivals: true,
+            screen_sound: false,
         }
     }
 }
@@ -68,6 +78,242 @@ struct Settings {
     prefs: Preferences,
     secret: Option<Vec<u8>>,
     alerts: Vec<alerts::AlertSettings>,
+    twitch: Option<String>,
+    source: ChatSource,
+    twitch_account: Option<connect::TwitchAccount>,
+    twitch_client_id: Option<String>,
+    look: look::Look,
+    obs: ObsSettings,
+    session: Session,
+}
+
+/// What was on screen when the app last ran: `Some(locked)` for each open overlay.
+/// The next start puts everything back exactly so.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Session {
+    chat: Option<bool>,
+    alerts: [Option<bool>; 4],
+}
+
+pub(crate) fn remember_session(app: &AppHandle, provider: Option<alerts::Provider>, value: Option<bool>) {
+    let runtime = app.state::<Runtime>();
+    let mut settings = runtime.settings.lock().expect("settings lock");
+    let slot = match provider {
+        Some(provider) => &mut settings.session.alerts[provider.index()],
+        None => &mut settings.session.chat,
+    };
+    if *slot != value {
+        *slot = value;
+        let _ = persist(app, &settings);
+    }
+}
+
+/// Fade the page out, swap the frame while it is invisible, then fade back in.
+const FADE_OUT: &str = "window.__enqFade?.cancel();window.__enqFade=document.documentElement.animate([{filter:'opacity(1)'},{filter:'opacity(0)'}],{duration:130,easing:'ease-in',fill:'forwards'});";
+const FADE_IN: &str = "window.__enqFade?.cancel();window.__enqFade=document.documentElement.animate([{filter:'opacity(0)'},{filter:'opacity(1)'}],{duration:220,easing:'ease-out'});";
+
+fn apply_lock(app: &AppHandle, overlay: &WebviewWindow, provider: Option<alerts::Provider>, locked: bool) {
+    let runtime = app.state::<Runtime>();
+    if set_overlay_lock(overlay, locked).is_err() {
+        return;
+    }
+    match provider {
+        Some(provider) => {
+            runtime.alert_locked[provider.index()].store(locked, Ordering::Relaxed);
+            remember_position(app, overlay, Some(provider));
+        }
+        None => runtime.locked.store(locked, Ordering::Relaxed),
+    }
+    alerts::show_position_guide(overlay, locked);
+    remember_session(app, provider, Some(locked));
+}
+
+fn show_panel(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let open = MenuItem::with_id(app, "open", "Abrir o Enquadraê", true, None::<&str>)?;
+    let lock = MenuItem::with_id(app, "lock", "Travar ou ajustar a tela (Ctrl+Shift+F9)", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &lock, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Enquadraê")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_panel(app),
+            "lock" => {
+                let _ = toggle_all(app);
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_panel(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+fn restore_session(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let session = app.state::<Runtime>().settings.lock().expect("settings lock").session.clone();
+        let Some(main) = app.get_webview_window("main") else { return };
+        if let Some(locked) = session.chat {
+            if show_chat(main.clone(), String::new(), false).await.is_ok() {
+                if locked {
+                    if let Some(overlay) = app.get_webview_window(OVERLAY) {
+                        apply_lock(&app, &overlay, None, true);
+                    }
+                }
+            } else {
+                remember_session(&app, None, None);
+            }
+        }
+        for provider in alerts::Provider::ALL {
+            let Some(locked) = session.alerts[provider.index()] else { continue };
+            if alerts::show_alert(main.clone(), provider, String::new()).await.is_ok() {
+                if locked {
+                    if let Some(overlay) = app.get_webview_window(provider.label()) {
+                        apply_lock(&app, &overlay, Some(provider), true);
+                    }
+                }
+            } else {
+                remember_session(&app, Some(provider), None);
+            }
+        }
+        publish(&app);
+    });
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default)]
+struct ObsSettings {
+    port: u16,
+    password: Option<Vec<u8>>,
+}
+
+impl Default for ObsSettings {
+    fn default() -> Self {
+        Self {
+            port: 4455,
+            password: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ChatSource {
+    #[default]
+    Streamlabs,
+    Twitch,
+}
+
+fn twitch_channel(value: &str) -> Option<String> {
+    let value = value.trim();
+    let value = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+        .map(|rest| rest.trim_start_matches("www.").trim_start_matches("m."))
+        .and_then(|rest| rest.strip_prefix("twitch.tv/"))
+        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default())
+        .unwrap_or(value)
+        .trim_start_matches(['#', '@'])
+        .to_ascii_lowercase();
+    (2..=25)
+        .contains(&value.len())
+        .then_some(value)
+        .filter(|name| {
+            name.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+}
+
+pub(crate) fn twitch_url() -> String {
+    format!("http://127.0.0.1:{LOCAL_PORT}/chat")
+}
+
+pub(crate) fn twitch_alerts_url(_channel: &str) -> String {
+    format!("http://127.0.0.1:{LOCAL_PORT}/alerts")
+}
+
+/// Streamlabs uses one widget token per account for every widget. The token in any
+/// widget link fills the other Streamlabs links that are still empty.
+pub(crate) fn streamlabs_token(url: &Url) -> Option<String> {
+    let host = url.host_str()?;
+    if host != "streamlabs.com" && !host.ends_with(".streamlabs.com") {
+        return None;
+    }
+    let valid = |id: &str| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-.~".contains(&byte))
+    };
+    let mut segments: Vec<&str> = url
+        .path_segments()?
+        .filter(|part| !part.is_empty())
+        .collect();
+    if segments.first() == Some(&"widgets") {
+        segments.remove(0);
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    segments.remove(0);
+    if segments.first().is_some_and(|part| {
+        part.len() > 1 && part.starts_with('v') && part[1..].bytes().all(|b| b.is_ascii_digit())
+    }) {
+        segments.remove(0);
+    }
+    match segments.as_slice() {
+        [id] if valid(id) => Some((*id).to_owned()),
+        [] => url
+            .query_pairs()
+            .find(|(name, value)| name == "token" && valid(value))
+            .map(|(_, value)| value.into_owned()),
+        _ => None,
+    }
+}
+
+fn fill_streamlabs_links(settings: &mut Settings, token: &str) {
+    let derived = [
+        (
+            None,
+            format!("https://streamlabs.com/widgets/chat-box/v1/{token}"),
+        ),
+        (
+            Some(alerts::Provider::Streamlabs),
+            format!("https://streamlabs.com/alert-box/v3/{token}"),
+        ),
+        (
+            Some(alerts::Provider::Viewers),
+            format!("https://streamlabs.com/widgets/viewer-count?token={token}"),
+        ),
+    ];
+    for (provider, link) in derived {
+        let slot = match provider {
+            Some(provider) => &mut settings.alerts[provider.index()].secret,
+            None => &mut settings.secret,
+        };
+        if slot.is_none() {
+            *slot = protect(link.as_bytes(), true);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -76,9 +322,10 @@ struct Runtime {
     locked: AtomicBool,
     hotkey: AtomicBool,
     opening: AtomicBool,
-    alert_opening: [AtomicBool; 3],
-    alert_locked: [AtomicBool; 3],
-    pending_moves: Mutex<[Option<tauri::async_runtime::JoinHandle<()>>; 4]>,
+    alert_opening: [AtomicBool; 4],
+    alert_locked: [AtomicBool; 4],
+    local_pages: AtomicBool,
+    pending_moves: Mutex<[Option<tauri::async_runtime::JoinHandle<()>>; 5]>,
 }
 
 #[derive(Clone, Serialize)]
@@ -88,7 +335,14 @@ struct Snapshot {
     opened: bool,
     locked: bool,
     shortcut: bool,
-    alerts: [alerts::Status; 3],
+    alerts: [alerts::Status; 4],
+    source: ChatSource,
+    twitch: Option<String>,
+    twitch_login: Option<String>,
+    twitch_client: bool,
+    look: look::Look,
+    obs_port: u16,
+    local_base: String,
 }
 
 fn config(app: &AppHandle) -> Result<PathBuf, String> {
@@ -105,9 +359,22 @@ fn persist(app: &AppHandle, settings: &Settings) -> Result<(), String> {
     let staging = path.with_extension("tmp");
     let bytes = serde_json::to_vec(settings).map_err(|err| err.to_string())?;
     fs::write(&staging, bytes).map_err(|err| err.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&staging, fs::Permissions::from_mode(0o600));
+    }
     fs::rename(staging, path).map_err(|err| err.to_string())
 }
 
+/// Outside Windows there is no DPAPI: the settings file lives in the user's private
+/// app folder (mode 0600 on Linux), so the bytes are stored as they are.
+#[cfg(not(windows))]
+fn protect(bytes: &[u8], _encrypt: bool) -> Option<Vec<u8>> {
+    Some(bytes.to_vec())
+}
+
+#[cfg(windows)]
 fn protect(bytes: &[u8], encrypt: bool) -> Option<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: bytes.len().try_into().ok()?,
@@ -186,8 +453,8 @@ fn save_widget_url(
     let mut settings = runtime.settings.lock().expect("settings lock");
     let want = url.as_str().as_bytes();
     let slot = match provider {
-        Some(provider) => &mut settings.alerts[provider.index()].secret,
-        None => &mut settings.secret,
+        Some(provider) => &settings.alerts[provider.index()].secret,
+        None => &settings.secret,
     };
     if slot
         .as_deref()
@@ -198,11 +465,25 @@ fn save_widget_url(
         return Ok(());
     }
     let encrypted = protect(want, true).ok_or("O Windows não conseguiu proteger o link.")?;
-    let previous = slot.replace(encrypted);
+    let backup = (
+        settings.secret.clone(),
+        settings
+            .alerts
+            .iter()
+            .map(|a| a.secret.clone())
+            .collect::<Vec<_>>(),
+    );
+    match provider {
+        Some(provider) => settings.alerts[provider.index()].secret = Some(encrypted),
+        None => settings.secret = Some(encrypted),
+    }
+    if let Some(token) = streamlabs_token(url) {
+        fill_streamlabs_links(&mut settings, &token);
+    }
     if let Err(error) = persist(app, &settings) {
-        match provider {
-            Some(provider) => settings.alerts[provider.index()].secret = previous,
-            None => settings.secret = previous,
+        settings.secret = backup.0;
+        for (alert, secret) in settings.alerts.iter_mut().zip(backup.1) {
+            alert.secret = secret;
         }
         return Err(format!("Não consegui salvar o link neste PC. {error}"));
     }
@@ -246,6 +527,17 @@ fn snapshot(app: &AppHandle) -> Snapshot {
         locked: runtime.locked.load(Ordering::Relaxed),
         shortcut: runtime.hotkey.load(Ordering::Relaxed),
         alerts: alerts::statuses(app, &settings),
+        source: settings.source,
+        twitch: settings.twitch.clone(),
+        twitch_login: settings
+            .twitch_account
+            .as_ref()
+            .map(|account| account.login.clone()),
+        twitch_client: settings.twitch_client_id.is_some()
+            || option_env!("ENQUADRAE_TWITCH_CLIENT_ID").is_some(),
+        look: settings.look.clone(),
+        obs_port: settings.obs.port,
+        local_base: format!("http://127.0.0.1:{LOCAL_PORT}"),
     }
 }
 
@@ -337,6 +629,18 @@ async fn show_chat(window: WebviewWindow, input: String, demo: bool) -> Result<S
         let settings = runtime.settings.lock().expect("settings lock");
         let url = if demo {
             None
+        } else if settings.source == ChatSource::Twitch {
+            if !runtime.local_pages.load(Ordering::Relaxed) {
+                return Err(format!("A porta local {LOCAL_PORT} está ocupada. Feche outro Enquadraê aberto e reinicie o app."));
+            }
+            let channel = settings
+                .twitch
+                .as_deref()
+                .ok_or("Informe o canal da Twitch para abrir o chat.")?;
+            {
+                let _ = channel;
+                Some(Url::parse(&twitch_url()).map_err(|_| "Canal inválido.")?)
+            }
         } else if input.trim().is_empty() {
             let stored = settings
                 .secret
@@ -364,11 +668,16 @@ async fn show_chat(window: WebviewWindow, input: String, demo: bool) -> Result<S
             .destroy()
             .map_err(|_| "Não consegui fechar a sobreposição anterior.")?;
     }
+    // A destroyed window keeps its label for a moment; wait so the new one can take it.
+    for _ in 0..40 {
+        if app.get_webview_window(OVERLAY).is_none() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     runtime.locked.store(false, Ordering::Relaxed);
     let title = if demo {
         "Exemplo • Arraste para mover"
     } else {
-        "Enquadraê • Arraste para mover"
+        "Chat • Arraste para mover"
     };
     let starting_opacity = f64::from(prefs.opacity) / 100.0;
     let on_load_script = format!(
@@ -376,6 +685,9 @@ async fn show_chat(window: WebviewWindow, input: String, demo: bool) -> Result<S
         starting_opacity
     );
     let remote = url.is_some();
+    let local_twitch = url
+        .as_ref()
+        .is_some_and(|url| url.host_str() == Some("127.0.0.1"));
     let presentation = WIDGET_STYLE
         .replace("CHAT_BEHAVIOR", &behavior_json(&prefs))
         .replace(
@@ -399,9 +711,14 @@ async fn show_chat(window: WebviewWindow, input: String, demo: bool) -> Result<S
         .transparent(true)
         .shadow(false)
         .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
         .background_color(tauri::window::Color(0, 0, 0, 0))
+        .additional_browser_args(BROWSER_ARGS)
         .on_navigation(move |target| {
-            if remote {
+            if local_twitch {
+                target.host_str() == Some("127.0.0.1") && target.port() == Some(LOCAL_PORT)
+            } else if remote {
                 widget_url(target.as_str()).is_some()
             } else {
                 target.host_str() == Some("tauri.localhost")
@@ -411,9 +728,11 @@ async fn show_chat(window: WebviewWindow, input: String, demo: bool) -> Result<S
         .on_page_load(move |window, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 let _ = window.eval(&on_load_script);
-                if remote {
+                if remote && !local_twitch {
                     let _ = window.eval(&presentation);
                 }
+                let locked = window.app_handle().state::<Runtime>().locked.load(Ordering::Relaxed);
+                alerts::show_position_guide(&window, locked);
             }
         })
         .build()
@@ -422,8 +741,11 @@ async fn show_chat(window: WebviewWindow, input: String, demo: bool) -> Result<S
     overlay
         .show()
         .map_err(|_| "Não consegui exibir a sobreposição.")?;
-    if let Some(url) = url {
+    if let Some(url) = url.filter(|_| !local_twitch) {
         save_widget_url(app, None, &url)?;
+    }
+    if !demo {
+        remember_session(app, None, Some(false));
     }
     publish(app);
     Ok(snapshot(app))
@@ -474,6 +796,7 @@ fn schedule_position_save(app: &AppHandle, label: &str, provider: Option<alerts:
 #[tauri::command]
 fn close_chat(window: WebviewWindow) -> Result<(), String> {
     ensure_sender(&window)?;
+    remember_session(window.app_handle(), None, None);
     if let Some(overlay) = window.app_handle().get_webview_window(OVERLAY) {
         overlay
             .close()
@@ -482,63 +805,33 @@ fn close_chat(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn suppress_window_outline(_overlay: &WebviewWindow, _locked: bool) {}
+
+#[cfg(windows)]
 fn suppress_window_outline(overlay: &WebviewWindow, locked: bool) {
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMNCRP_USEWINDOWSTYLE, DWMWA_BORDER_COLOR,
-        DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT,
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT,
         DWMWCP_DONOTROUND,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     };
 
     let Ok(hwnd) = overlay.hwnd() else {
         return;
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION,
-        WS_EX_CLIENTEDGE, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_THICKFRAME,
-    };
     let hwnd = hwnd.0.cast();
-    // Tao can retain WS_BORDER on a transparent window after removing decorations.
-    unsafe {
-        let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        let style = if locked {
-            current & !((WS_CAPTION | WS_THICKFRAME) as isize)
-        } else {
-            current | WS_CAPTION as isize
-        };
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-        if locked {
-            let edges = (WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE) as isize;
-            let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, current & !edges);
-        }
-        SetWindowPos(
-            hwnd,
-            ptr::null_mut(),
-            0,
-            0,
-            0,
-            0,
-            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-        );
-    }
-    let border = if locked {
-        0xffff_fffe_u32
-    } else {
-        0xffff_ffff_u32
-    };
+    // Tao keeps WS_CAPTION on undecorated windows and hides it through WM_NCCALCSIZE.
+    // Changing the style bits or disabling DWM non-client rendering makes Windows paint
+    // the classic frame, so only the Windows 11 accent border and rounded corners change.
+    let border: u32 = if locked { 0xffff_fffe } else { 0xffff_ffff };
     let corner = if locked {
         DWMWCP_DONOTROUND
     } else {
         DWMWCP_DEFAULT
     } as u32;
-    let policy = if locked {
-        DWMNCRP_DISABLED
-    } else {
-        DWMNCRP_USEWINDOWSTYLE
-    } as u32;
     for (attribute, value) in [
-        (DWMWA_NCRENDERING_POLICY, policy),
         (DWMWA_WINDOW_CORNER_PREFERENCE, corner),
         (DWMWA_BORDER_COLOR, border),
     ] {
@@ -552,12 +845,34 @@ fn suppress_window_outline(overlay: &WebviewWindow, locked: bool) {
             );
         }
     }
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+    }
 }
 
 fn set_overlay_lock(overlay: &WebviewWindow, locked: bool) -> Result<(), String> {
+    // Keep the content exactly where and as big as it was: only the frame comes and goes.
+    let content = overlay.inner_position().ok().zip(overlay.inner_size().ok());
     overlay
         .set_decorations(!locked)
         .map_err(|_| "Não consegui mudar a barra da sobreposição.")?;
+    if let Some((position, size)) = content {
+        let _ = overlay.set_size(size);
+        if let (Ok(outer), Ok(inner)) = (overlay.outer_position(), overlay.inner_position()) {
+            let _ = overlay.set_position(tauri::PhysicalPosition::new(
+                position.x - (inner.x - outer.x),
+                position.y - (inner.y - outer.y),
+            ));
+        }
+    }
     if overlay.set_ignore_cursor_events(locked).is_err() {
         let _ = overlay.set_decorations(locked);
         return Err("Não consegui mudar o modo de cliques.".into());
@@ -576,6 +891,52 @@ fn toggle(app: &AppHandle) -> Result<(), String> {
     runtime.locked.store(locked, Ordering::Relaxed);
     publish(app);
     Ok(())
+}
+
+/// One switch for every overlay: if anything on screen can still be moved, lock it all;
+/// otherwise unlock it all so it can be arranged.
+fn toggle_all(app: &AppHandle) -> Result<(), String> {
+    let runtime = app.state::<Runtime>();
+    let chat = app.get_webview_window(OVERLAY);
+    let alerts: Vec<_> = alerts::Provider::ALL
+        .into_iter()
+        .filter_map(|provider| app.get_webview_window(provider.label()).map(|window| (provider, window)))
+        .collect();
+    if chat.is_none() && alerts.is_empty() {
+        return Err("Abra o chat ou os alertas primeiro.".into());
+    }
+    let any_unlocked = (chat.is_some() && !runtime.locked.load(Ordering::Relaxed))
+        || alerts
+            .iter()
+            .any(|(provider, _)| !runtime.alert_locked[provider.index()].load(Ordering::Relaxed));
+    let locked = any_unlocked;
+    let mut windows: Vec<(Option<alerts::Provider>, WebviewWindow)> = alerts
+        .into_iter()
+        .map(|(provider, window)| (Some(provider), window))
+        .collect();
+    windows.extend(chat.map(|window| (None, window)));
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for (_, overlay) in &windows {
+            let _ = overlay.eval(FADE_OUT);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(140));
+        for (provider, overlay) in &windows {
+            apply_lock(&app, overlay, *provider, locked);
+        }
+        publish(&app);
+        std::thread::sleep(std::time::Duration::from_millis(90));
+        for (_, overlay) in &windows {
+            let _ = overlay.eval(FADE_IN);
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn lock_all(window: WebviewWindow) -> Result<(), String> {
+    ensure_sender(&window)?;
+    toggle_all(window.app_handle())
 }
 
 #[tauri::command]
@@ -630,30 +991,123 @@ fn chat_behavior(window: WebviewWindow, inactivity: u32, arrivals: bool) -> Resu
     Ok(())
 }
 
-#[tauri::command]
-fn copy_obs_source(
-    window: WebviewWindow,
-    provider: Option<alerts::Provider>,
-) -> Result<(), String> {
-    ensure_sender(&window)?;
-    let runtime = window.app_handle().state::<Runtime>();
+fn source_url(app: &AppHandle, provider: Option<alerts::Provider>) -> Result<String, String> {
+    let runtime = app.state::<Runtime>();
     let settings = runtime.settings.lock().expect("settings lock");
+    if matches!(provider, Some(alerts::Provider::Twitch))
+        || (provider.is_none() && settings.source == ChatSource::Twitch)
+    {
+        let channel = settings
+            .twitch
+            .as_deref()
+            .ok_or("Entre com a Twitch antes de usar esta fonte.")?;
+        return Ok(if provider.is_some() {
+            twitch_alerts_url(channel)
+        } else {
+            twitch_url()
+        });
+    }
     let encrypted = match provider {
         Some(provider) => settings.alerts[provider.index()].secret.as_deref(),
         None => settings.secret.as_deref(),
     };
-    let url = encrypted
+    encrypted
         .and_then(|bytes| protect(bytes, false))
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|value| match provider {
             Some(provider) => provider.parse_url(&value),
             None => widget_url(&value),
         })
-        .ok_or("Salve o link do widget em Sobreposições antes de copiar.")?;
-    drop(settings);
+        .map(|url| url.to_string())
+        .ok_or_else(|| "Conecte o Streamlabs ou cole o link do widget antes.".into())
+}
+
+#[tauri::command]
+fn copy_obs_source(
+    window: WebviewWindow,
+    provider: Option<alerts::Provider>,
+) -> Result<(), String> {
+    ensure_sender(&window)?;
+    let url = source_url(window.app_handle(), provider)?;
     arboard::Clipboard::new()
-        .and_then(|mut clipboard| clipboard.set_text(url.as_str()))
+        .and_then(|mut clipboard| clipboard.set_text(url))
         .map_err(|_| "Não consegui copiar a URL para a área de transferência.".into())
+}
+
+/// URL for a source the panel creates in OBS through obs-websocket.
+#[tauri::command]
+fn obs_source_url(
+    window: WebviewWindow,
+    provider: Option<alerts::Provider>,
+) -> Result<String, String> {
+    ensure_sender(&window)?;
+    source_url(window.app_handle(), provider)
+}
+
+#[derive(Serialize)]
+struct ObsConnection {
+    port: u16,
+    password: String,
+}
+
+/// The obs-websocket password goes to the panel only, which talks to OBS directly.
+#[tauri::command]
+fn obs_settings(window: WebviewWindow) -> Result<ObsConnection, String> {
+    ensure_sender(&window)?;
+    let runtime = window.app_handle().state::<Runtime>();
+    let settings = runtime.settings.lock().expect("settings lock");
+    Ok(ObsConnection {
+        port: settings.obs.port,
+        password: settings
+            .obs
+            .password
+            .as_deref()
+            .and_then(|bytes| protect(bytes, false))
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default(),
+    })
+}
+
+#[tauri::command]
+fn save_obs_settings(window: WebviewWindow, port: u16, password: String) -> Result<(), String> {
+    ensure_sender(&window)?;
+    let app = window.app_handle();
+    let runtime = app.state::<Runtime>();
+    let mut settings = runtime.settings.lock().expect("settings lock");
+    settings.obs.port = if port == 0 { 4455 } else { port };
+    settings.obs.password = if password.is_empty() {
+        None
+    } else {
+        Some(
+            protect(password.as_bytes(), true)
+                .ok_or("O Windows não conseguiu proteger a senha.")?,
+        )
+    };
+    persist(app, &settings)
+}
+
+#[tauri::command]
+fn chat_source(
+    window: WebviewWindow,
+    source: ChatSource,
+    channel: Option<String>,
+) -> Result<Snapshot, String> {
+    ensure_sender(&window)?;
+    let app = window.app_handle();
+    {
+        let runtime = app.state::<Runtime>();
+        let mut settings = runtime.settings.lock().expect("settings lock");
+        if let Some(channel) = channel.filter(|value| !value.trim().is_empty()) {
+            settings.twitch = Some(
+                twitch_channel(&channel)
+                    .ok_or("Use o nome do canal da Twitch, por exemplo pdroinho.")?,
+            );
+        }
+        settings.source = source;
+        persist(app, &settings)?;
+    }
+    publish(app);
+    Ok(snapshot(app))
 }
 
 #[tauri::command]
@@ -669,6 +1123,8 @@ fn creator_link(window: WebviewWindow, platform: &str) -> Result<(), String> {
 
 fn main() {
     tauri::Builder::default()
+        // Opening the app again while it sits in the tray just brings the panel back.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_panel(app)))
         .manage(Runtime::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
@@ -679,36 +1135,63 @@ fn main() {
                 .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
             {
                 saved.prefs.normalize();
+                saved.look.normalize();
                 *runtime.settings.lock().expect("settings lock") = saved;
             }
-            runtime
-                .settings
-                .lock()
-                .expect("settings lock")
-                .alerts
-                .resize_with(alerts::Provider::ALL.len(), Default::default);
+            {
+                let mut settings = runtime.settings.lock().expect("settings lock");
+                settings
+                    .alerts
+                    .resize_with(alerts::Provider::ALL.len(), Default::default);
+                // Fill Streamlabs links saved before the account token was shared.
+                let token = std::iter::once(&settings.secret)
+                    .chain(settings.alerts.iter().map(|alert| &alert.secret))
+                    .filter_map(|secret| secret.as_deref().and_then(|bytes| protect(bytes, false)))
+                    .filter_map(|bytes| String::from_utf8(bytes).ok())
+                    .filter_map(|text| Url::parse(&text).ok())
+                    .find_map(|url| streamlabs_token(&url));
+                if let Some(token) = token {
+                    let before = (
+                        settings.secret.is_some(),
+                        settings
+                            .alerts
+                            .iter()
+                            .filter(|a| a.secret.is_some())
+                            .count(),
+                    );
+                    fill_streamlabs_links(&mut settings, &token);
+                    let after = (
+                        settings.secret.is_some(),
+                        settings
+                            .alerts
+                            .iter()
+                            .filter(|a| a.secret.is_some())
+                            .count(),
+                    );
+                    if before != after {
+                        let _ = persist(app.handle(), &settings);
+                    }
+                }
+            }
             let registered = app
                 .global_shortcut()
                 .on_shortcut(HOTKEY, |app, _, event| {
                     if event.state == ShortcutState::Pressed {
-                        let _ = toggle(app);
+                        let _ = toggle_all(app);
                     }
                 })
                 .is_ok();
             runtime.hotkey.store(registered, Ordering::Relaxed);
+            connect::serve(app.handle());
+            restore_session(app.handle().clone());
+            build_tray(app.handle())?;
             Ok(())
         })
         .on_window_event(|window, event| match (window.label(), event) {
-            ("main", WindowEvent::CloseRequested { .. }) => {
-                for provider in alerts::Provider::ALL {
-                    if let Some(overlay) = window.app_handle().get_webview_window(provider.label())
-                    {
-                        let _ = overlay.close();
-                    }
-                }
-                if let Some(overlay) = window.app_handle().get_webview_window(OVERLAY) {
-                    let _ = overlay.close();
-                }
+            // Closing the panel keeps the app running in the tray, overlays and all.
+            ("main", WindowEvent::CloseRequested { api, .. }) => {
+                api.prevent_close();
+                let _ = window.hide();
             }
             (OVERLAY, WindowEvent::Moved(_)) => {
                 schedule_position_save(window.app_handle(), OVERLAY, None);
@@ -765,9 +1248,21 @@ fn main() {
             show_chat,
             close_chat,
             toggle_lock,
+            lock_all,
+            alerts::set_screen_sound,
             adjust,
             chat_behavior,
             creator_link,
+            chat_source,
+            look::set_look,
+            obs_settings,
+            save_obs_settings,
+            obs_source_url,
+            connect::twitch_login,
+            connect::twitch_logout,
+            connect::twitch_client,
+            connect::streamlabs_connect,
+            alerts::alert_test,
             copy_obs_source,
             alerts::alert_dashboard,
             alerts::alert_clipboard,
@@ -807,6 +1302,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reads_the_streamlabs_account_token() {
+        for link in [
+            "https://streamlabs.com/widgets/chat-box/v1/ABC123",
+            "https://streamlabs.com/alert-box/v3/ABC123",
+            "https://streamlabs.com/widgets/alert-box/v1/ABC123",
+            "https://streamlabs.com/widgets/viewer-count?token=ABC123",
+        ] {
+            assert_eq!(
+                streamlabs_token(&Url::parse(link).unwrap()).as_deref(),
+                Some("ABC123"),
+                "{link}"
+            );
+        }
+        assert!(
+            streamlabs_token(&Url::parse("https://widget.livepix.gg/embed/x").unwrap()).is_none()
+        );
+    }
+
+    #[test]
+    fn accepts_twitch_channel_names() {
+        assert_eq!(twitch_channel("Pdroinho").as_deref(), Some("pdroinho"));
+        assert_eq!(
+            twitch_channel("https://www.twitch.tv/Pdroinho/videos").as_deref(),
+            Some("pdroinho")
+        );
+        assert_eq!(twitch_channel("#gaules").as_deref(), Some("gaules"));
+        assert!(twitch_channel("bad name").is_none());
+        assert!(twitch_channel("a").is_none());
+    }
+
+    #[cfg(windows)]
     #[test]
     fn protects_link_with_windows_dpapi() {
         let plain = b"local test";
