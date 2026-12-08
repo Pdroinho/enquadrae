@@ -133,8 +133,20 @@ fn show_panel(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();
+        set_panel_awake(&main, true);
         let _ = main.set_focus();
     }
+}
+
+/// A hidden window keeps its WebView2 drawing and running timers. Telling the
+/// controller it is invisible lets the browser suspend the panel while it sits in the tray.
+fn set_panel_awake(window: &WebviewWindow, awake: bool) {
+    #[cfg(windows)]
+    let _ = window.with_webview(move |view| unsafe {
+        let _ = view.controller().SetIsVisible(awake);
+    });
+    #[cfg(not(windows))]
+    let _ = (window, awake);
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -1192,6 +1204,9 @@ fn main() {
             ("main", WindowEvent::CloseRequested { api, .. }) => {
                 api.prevent_close();
                 let _ = window.hide();
+                if let Some(main) = window.app_handle().get_webview_window("main") {
+                    set_panel_awake(&main, false);
+                }
             }
             (OVERLAY, WindowEvent::Moved(_)) => {
                 schedule_position_save(window.app_handle(), OVERLAY, None);

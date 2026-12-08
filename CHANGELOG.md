@@ -2,6 +2,11 @@
 
 O desenvolvimento começou com o nome **Chat da Live**. Este histórico reúne as mudanças recuperadas do protótipo e dos instaladores locais. O código versionado no Git começa na versão 2.5.1.
 
+## 2.6.1
+
+- Uso de processador parado cai de cerca de 5% para menos de 0,1%: o painel não redesenha mais a tela sem parar e dorme quando fica na bandeja.
+- Memória total menor, perto de 270 MB com chat, alertas e LivePix abertos.
+
 ## 2.6.0
 
 **Linux**

@@ -42,7 +42,7 @@ kbd{padding:1px 6px;border:1px solid #5d4c70;border-bottom-width:2px;border-radi
 .connections{display:grid;gap:2px;margin-top:auto;padding:10px 8px;border:1px solid var(--line);border-radius:12px;background:#17121f}
 .connections li{display:grid;grid-template-columns:auto auto 1fr;align-items:center;gap:7px;font-size:12px;padding:3px 2px}
 .connections i{width:7px;height:7px;border-radius:50%;background:#5c4d6c}
-.connections li[data-on=true] i{background:var(--ok);box-shadow:0 0 0 3px #8ef0b822;animation:pulse 2.4s ease-in-out infinite}
+.connections li[data-on=true] i{background:var(--ok);box-shadow:0 0 0 3px #8ef0b822}
 .connections span{color:var(--muted);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @keyframes pulse{50%{box-shadow:0 0 0 5px #8ef0b800}}
 .credit{display:grid;gap:4px}
@@ -59,7 +59,7 @@ h1{font:640 clamp(30px,4vw,44px)/1.02 Bricolage,Instrument,sans-serif;letter-spa
 .status{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border:1px solid var(--line-2);border-radius:99px;color:#e5d8f1;font-size:11.5px;white-space:nowrap;background:#1c1626}
 .status i{width:6px;height:6px;border-radius:50%;background:#8c7c9c}
 .status[data-active=true]{border-color:#3f6b55;background:#14241c}
-.status[data-active=true] i{background:var(--ok);animation:pulse 2.4s ease-in-out infinite}
+.status[data-active=true] i{background:var(--ok)}
 .hint{margin:8px 0;color:var(--muted);font-size:12.5px}
 .hint.error{color:#ffb7ad}
 .hint:empty{display:none}
@@ -159,7 +159,7 @@ select{background:#1a1422;border:1px solid var(--line-2);border-radius:8px;paddi
 .live{border:1px solid var(--line-2);border-radius:18px;overflow:hidden;background:#110d16;box-shadow:0 24px 50px -30px #000}
 .live-top{display:flex;align-items:center;gap:8px;padding:10px 13px;border-bottom:1px solid var(--line);font-weight:650;font-size:13px}
 .live-top .tag{margin-left:auto;color:var(--muted);font-weight:500;font-size:11.5px}
-.rec{width:8px;height:8px;border-radius:50%;background:#ff5d6c;box-shadow:0 0 0 3px #ff5d6c33;animation:pulse-red 1.6s ease-in-out infinite}
+.rec{width:8px;height:8px;border-radius:50%;background:#ff5d6c;box-shadow:0 0 0 3px #ff5d6c33}
 @keyframes pulse-red{50%{opacity:.45}}
 .live-stage{position:relative;height:330px;
   background:radial-gradient(ellipse at 20% 0,#3b2b5a 0,transparent 60%),radial-gradient(ellipse at 100% 100%,#183a3a 0,transparent 55%),
