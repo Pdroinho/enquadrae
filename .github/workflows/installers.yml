@@ -3,8 +3,15 @@ name: Instaladores
 on:
   workflow_dispatch:
   push:
+    # main também compila: o cache só pode ser reaproveitado entre tags se vier da main.
+    branches:
+      - main
     tags:
       - 'v*'
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -16,6 +23,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Preparar Rust
         run: rustup update stable
+      - uses: Swatinem/rust-cache@v2
       - name: Preparar interface
         run: |
           npm ci
@@ -54,12 +62,12 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
       - name: Preparar Rust
         run: rustup update stable
+      - uses: Swatinem/rust-cache@v2
       - name: Preparar interface
         run: |
           npm ci
           npm run build
-      - name: Executar testes
-        run: cargo +stable test --locked
+      # Os testes rodam no Windows; o código testado é o mesmo.
       - name: Gerar pacotes Linux
         env:
           ENQUADRAE_TWITCH_CLIENT_ID: ${{ vars.ENQUADRAE_TWITCH_CLIENT_ID || 'tt22lti7oliactwlwh9za0u6qr5gc7' }}
