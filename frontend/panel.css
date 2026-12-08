@@ -375,3 +375,8 @@ kbd{font:600 12.5px/1 inherit;padding:3px 7px;border-radius:6px;background:#2a22
 .sound-faq[open] summary svg{transform:rotate(180deg)}
 .sound-faq p{margin:8px 0 0;font-size:12.5px;line-height:1.55;color:var(--muted)}
 .sound-faq p b{color:var(--text,#eee);font-weight:600}
+
+.update-card{display:grid;gap:6px;margin-bottom:10px;padding:12px;border-radius:12px;background:#1f1829;border:1px solid #6d5a92}
+.update-card strong{font-size:13px}
+.update-card span{font-size:12px;line-height:1.4;color:var(--muted)}
+.update-card button{margin-top:4px;width:100%;justify-content:center}

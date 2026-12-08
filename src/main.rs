@@ -3,6 +3,7 @@
 mod alerts;
 mod connect;
 mod look;
+mod update;
 
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
@@ -1256,6 +1257,8 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            update::check_update,
+            update::install_update,
             read_state,
             dashboard,
             clipboard_link,

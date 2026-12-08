@@ -2,6 +2,10 @@
 
 O desenvolvimento começou com o nome **Chat da Live**. Este histórico reúne as mudanças recuperadas do protótipo e dos instaladores locais. O código versionado no Git começa na versão 2.5.1.
 
+## 2.6.2
+
+- O app procura versão nova no GitHub ao abrir e a cada 6 horas. Com um clique em Atualizar agora, ele baixa, confere o arquivo, instala e reabre sozinho, sem mexer nas configurações. No Linux, o botão abre a página de download.
+
 ## 2.6.1
 
 - Uso de processador parado cai de cerca de 5% para menos de 0,1%: o painel não redesenha mais a tela sem parar e dorme quando fica na bandeja.

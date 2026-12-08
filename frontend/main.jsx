@@ -774,6 +774,26 @@ function screenState(state) {
   return { open:open.length, editing:open.some(item => !item.locked) };
 }
 
+function UpdateBar() {
+  const [update, setUpdate] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!bridge) return;
+    const check = () => invoke('check_update').then(setUpdate).catch(() => {});
+    check();
+    const timer = setInterval(check, 6 * 60 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
+  if (!update) return null;
+  const install = () => { setBusy(true); setError(''); invoke('install_update').catch(err => { setBusy(false); setError(labelError(err)); }); };
+  return <div className="update-card">
+    <strong>Versão {update.version} disponível</strong>
+    <span>{busy ? 'Baixando. O app reabre sozinho.' : error || 'Leva poucos segundos e não mexe nas suas configurações.'}</span>
+    <button type="button" className="primary" disabled={busy} onClick={install}>{busy ? 'Atualizando…' : 'Atualizar agora'}</button>
+  </div>;
+}
+
 function LockBar({ state, reload, compact }) {
   const { notice, busy, run } = useAction();
   const { open, editing } = screenState(state);
@@ -1049,6 +1069,7 @@ function App() {
       <Tabs.List className="nav" aria-label="Áreas do Enquadraê">
         {tabs.map(({ value, label, Icon }) => <Tabs.Trigger key={value} value={value}><Icon size={20} weight="duotone"/>{label}</Tabs.Trigger>)}
       </Tabs.List>
+      <UpdateBar/>
       <LockBar compact state={model.state} reload={model.reload}/>
       <Connections state={model.state}/>
       <div className="credit">
