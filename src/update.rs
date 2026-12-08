@@ -1,6 +1,7 @@
 //! Checks the GitHub releases for a newer version and installs it in place.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+#[cfg(windows)]
 use std::io::Read;
 
 const REPO: &str = "Pdroinho/enquadrae";
@@ -11,13 +12,6 @@ pub struct Update {
     version: String,
 }
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    draft: bool,
-    prerelease: bool,
-}
-
 fn parts(v: &str) -> Vec<u64> {
     v.trim_start_matches('v').split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
@@ -26,18 +20,24 @@ fn is_newer(remote: &str, local: &str) -> bool {
     parts(remote) > parts(local)
 }
 
+/// Reads the latest release from the redirect of github.com/.../releases/latest.
+/// Unlike the REST API, this has no 60-requests-per-hour limit per IP.
 fn latest() -> Result<Option<String>, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let release: Release = ureq::get(&url)
+    let url = format!("https://github.com/{REPO}/releases/latest");
+    let reply = ureq::AgentBuilder::new()
+        .redirects(0)
+        .build()
+        .head(&url)
         .set("User-Agent", AGENT)
-        .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| e.to_string())?
-        .into_json()
         .map_err(|e| e.to_string())?;
-    let version = release.tag_name.trim_start_matches('v').to_string();
-    Ok((!release.draft && !release.prerelease && is_newer(&version, env!("CARGO_PKG_VERSION")))
-        .then_some(version))
+    let location = reply.header("location").unwrap_or_default();
+    let version = location
+        .rsplit_once("/releases/tag/")
+        .map(|(_, tag)| tag.trim_start_matches('v').to_string())
+        .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .ok_or("Não consegui ler a versão mais nova.")?;
+    Ok(is_newer(&version, env!("CARGO_PKG_VERSION")).then_some(version))
 }
 
 #[tauri::command]
@@ -118,5 +118,14 @@ mod tests {
         assert!(super::is_newer("2.10.0", "2.9.9"));
         assert!(!super::is_newer("2.6.1", "2.6.1"));
         assert!(!super::is_newer("2.5.9", "2.6.0"));
+    }
+}
+
+#[cfg(test)]
+mod online {
+    #[test]
+    #[ignore = "precisa de internet"]
+    fn reads_latest_from_github() {
+        assert!(super::latest().is_ok(), "{:?}", super::latest());
     }
 }

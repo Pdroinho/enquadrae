@@ -2,6 +2,11 @@
 
 O desenvolvimento começou com o nome **Chat da Live**. Este histórico reúne as mudanças recuperadas do protótipo e dos instaladores locais. O código versionado no Git começa na versão 2.5.1.
 
+## 2.6.4
+
+- A busca por versão nova não esbarra mais no limite de consultas do GitHub, então o aviso de atualização aparece sempre que houver versão nova.
+- Instaladores gerados mais rápido no GitHub.
+
 ## 2.6.3
 
 - Na configuração inicial dá para marcar os dois lugares ao mesmo tempo: na live pelo OBS e por cima do jogo.
