@@ -2,6 +2,18 @@
 
 O desenvolvimento começou com o nome **Chat da Live**. Este histórico reúne as mudanças recuperadas do protótipo e dos instaladores locais. O código versionado no Git começa na versão 2.5.1.
 
+## 2.7.0
+
+- Assistente de IA (opcional, desligado por padrão): o Claude, o Claude Code ou o Codex leem o chat e veem a live; trocam título e categoria; criam clipe, marcador, enquete e palpite; dão shoutout, raid e anúncio; e moderam (apagar, limpar, silenciar, banir, modos do chat, VIP e moderador). Tudo que mexe no canal pede Permitir ou Negar no Enquadraê antes.
+- Na aba Alertas, os cartões não ficam mais por baixo da prévia em janelas estreitas.
+- Som dos alertas: escolha entre cinco sons (Kalimba, Moeda, Sino, Bolha, Digital) ou envie o seu, com volume e botão Ouvir.
+- Imagem ou GIF nos alertas: uma para todos e, se quiser, uma diferente para cada evento (follow, inscrição, presente, bits, raid e pontos).
+- Contador de espectadores próprio, direto da Twitch, sem precisar do Streamlabs. O do Streamlabs continua como opção.
+- Passos do Início com a logo de cada plataforma e a marca "Opcional" mais discreta.
+- Rodapé mais limpo: "Feito por Pdroinho" e atalhos só com ícone para a Twitch e o X.
+- Avisos de outros apps (opcional): Stream Deck, n8n ou um script mostram um card na tela de alertas, com senha e só deste computador.
+- Código licenciado sob a GPL 3.0.
+
 ## 2.6.4
 
 - A busca por versão nova não esbarra mais no limite de consultas do GitHub, então o aviso de atualização aparece sempre que houver versão nova.

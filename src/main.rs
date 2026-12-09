@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alerts;
+mod bridge;
+mod mcp;
 mod connect;
 mod look;
+mod notify;
 mod update;
 
 use serde::{Deserialize, Serialize};
@@ -86,6 +89,8 @@ struct Settings {
     look: look::Look,
     obs: ObsSettings,
     session: Session,
+    notify: notify::NotifySettings,
+    ai: bridge::AiSettings,
 }
 
 /// What was on screen when the app last ran: `Some(locked)` for each open overlay.
@@ -338,6 +343,8 @@ struct Runtime {
     alert_opening: [AtomicBool; 4],
     alert_locked: [AtomicBool; 4],
     local_pages: AtomicBool,
+    inbox: notify::SharedInbox,
+    bridge: bridge::Bridge,
     pending_moves: Mutex<[Option<tauri::async_runtime::JoinHandle<()>>; 5]>,
 }
 
@@ -356,6 +363,10 @@ struct Snapshot {
     look: look::Look,
     obs_port: u16,
     local_base: String,
+    notify_enabled: bool,
+    ai_enabled: bool,
+    ai_ready: bool,
+    viewers_own: bool,
 }
 
 fn config(app: &AppHandle) -> Result<PathBuf, String> {
@@ -551,6 +562,13 @@ fn snapshot(app: &AppHandle) -> Snapshot {
         look: settings.look.clone(),
         obs_port: settings.obs.port,
         local_base: format!("http://127.0.0.1:{LOCAL_PORT}"),
+        notify_enabled: settings.notify.enabled,
+        ai_enabled: settings.ai.enabled,
+        ai_ready: settings
+            .twitch_account
+            .as_ref()
+            .is_some_and(|account| account.extended),
+        viewers_own: alerts::own_viewers(&settings),
     }
 }
 
@@ -1020,6 +1038,9 @@ fn source_url(app: &AppHandle, provider: Option<alerts::Provider>) -> Result<Str
             twitch_url()
         });
     }
+    if matches!(provider, Some(alerts::Provider::Viewers)) && alerts::own_viewers(&settings) {
+        return Ok(alerts::own_viewers_url());
+    }
     let encrypted = match provider {
         Some(provider) => settings.alerts[provider.index()].secret.as_deref(),
         None => settings.secret.as_deref(),
@@ -1135,6 +1156,11 @@ fn creator_link(window: WebviewWindow, platform: &str) -> Result<(), String> {
 }
 
 fn main() {
+    // Started by an AI client (Claude, Codex): speak MCP on stdio, no window.
+    if std::env::args().any(|arg| arg == "--mcp") {
+        mcp::run();
+        return;
+    }
     tauri::Builder::default()
         // Opening the app again while it sits in the tray just brings the panel back.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_panel(app)))
@@ -1196,6 +1222,9 @@ fn main() {
                 .is_ok();
             runtime.hotkey.store(registered, Ordering::Relaxed);
             connect::serve(app.handle());
+            if runtime.settings.lock().expect("settings lock").ai.enabled {
+                bridge::start_chat(app.handle());
+            }
             restore_session(app.handle().clone());
             build_tray(app.handle())?;
             Ok(())
@@ -1286,7 +1315,13 @@ fn main() {
             alerts::alert_clipboard,
             alerts::show_alert,
             alerts::alert_lock,
-            alerts::close_alert
+            alerts::close_alert,
+            notify::notify_enable,
+            notify::notify_new_token,
+            notify::notify_copy_token,
+            bridge::ai_enable,
+            bridge::ai_answer,
+            bridge::ai_connect
         ])
         .run(tauri::generate_context!())
         .expect("Não foi possível iniciar o Enquadraê.");

@@ -30,6 +30,33 @@ Na aba **OBS Studio**, copie a URL do widget desejado. Na cena do OBS, adicione 
 
 O OBS renderiza cada widget com o visual do serviço de origem. Opacidade, fade, posicionamento e avisos de chegada do Enquadraê se aplicam às janelas do app. A troca de URL em uma fonte do OBS é feita nas propriedades da fonte. [Documentação do OBS](https://obsproject.com/kb/browser-source)
 
+## Assistente de IA (Claude, Codex)
+
+Opcional e desligado por padrão. Em **Início**, no passo 4, clique em **Ligar**, autorize as permissões novas na Twitch e escolha o app de IA que você usa: o Enquadraê se cadastra sozinho nele.
+
+Depois é só pedir. O que ele faz:
+
+- **Ver:** ler o chat, ver a live (título, categoria, espectadores, seguidores, inscritos), seguidores recentes, resultado da enquete e do palpite.
+- **Live:** trocar título e categoria, marcar um momento para a edição, criar clipe, rodar anúncio, dar e cancelar raid.
+- **Interagir:** mandar mensagem, anúncio destacado, shoutout, enquete (criar e encerrar) e palpite (abrir, fechar apostas, dar o resultado ou cancelar).
+- **Moderar:** apagar mensagem, limpar o chat, silenciar, banir e desbanir, modos do chat (lento, só emotes, só seguidores, só inscritos, sem repetidas), dar e tirar VIP e moderador.
+
+Ver é livre. Tudo que mexe no canal ou em alguém abre um **Permitir / Negar** no Enquadraê antes de acontecer.
+
+Para outros clientes MCP, o comando é `enquadrae.exe --mcp` (stdio). O Enquadraê precisa estar aberto.
+
+Quer algo parecido fora do Enquadraê? O [stream-mcp](https://github.com/vinimvarjao/stream-mcp) também funciona bem com ele.
+
+## Avisos de outros apps
+
+Também opcional: em **Alertas › Extras: avisos de outros apps**. Com ele ligado, Stream Deck, n8n ou um script mostram um card na tela de alertas:
+
+```
+curl -X POST http://127.0.0.1:47895/notify -H "Authorization: Bearer SUA_SENHA" -d "{\"title\":\"Build\",\"text\":\"terminou\"}"
+```
+
+Só aceita pedidos deste computador com a senha do painel. Navegadores são sempre recusados.
+
 ## Compilar no Windows
 
 Use Windows x64, Rust estável com MSVC, Visual Studio Build Tools com C++ para desktop, WebView2 e Node.js.

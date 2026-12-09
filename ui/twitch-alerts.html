@@ -37,6 +37,8 @@
   body[data-style=plain] .name { font-size:56px; }
   body[data-style=plain] .detail { -webkit-text-stroke:4px #000; font-weight:700; }
 
+  .card .picture { display:block; max-width:min(320px, 70vw); max-height:240px; margin:0 auto 10px; object-fit:contain;
+    -webkit-text-stroke:0 !important; filter:drop-shadow(0 6px 18px #0008); }
   .card.leaving { animation:out .22s ease-in both !important; }
   @keyframes stamp { 0% { opacity:0; } 1% { opacity:1; } }
   @keyframes settle { from { transform:rotate(-6deg) scale(1.25); } }
@@ -54,55 +56,17 @@
   const demo = params.get('demo') === '1';
   const mute = params.get('mute') === '1';
   let channel = '';
-  let look = { duration:6, scale:100, follow:true, sub:true, gift:true, bits:true, raid:true, points:true, min_bits:1, sound:true, style:'plain' };
+  let look = { duration:6, scale:100, follow:true, sub:true, gift:true, bits:true, raid:true, points:true, min_bits:1, sound:true, sound_kind:'kalimba', volume:70, sound_file:'', style:'plain' };
   const filters = { follow:'follow', sub:'sub', gift:'gift', bits:'bits', raid:'raid', points:'points' };
-  let audio;
-  // Assinatura sonora: um "plim" macio de kalimba, sempre a mesma quarta subindo
-  // (a marca do Enquadraê). Eventos maiores só ganham uma nota a mais, nunca mais volume.
-  let lastChime = 0;
-  function pluck(at, frequency, level) {
-    const body = audio.createOscillator(), shine = audio.createOscillator();
-    const gain = audio.createGain(), shineGain = audio.createGain(), filter = audio.createBiquadFilter();
-    body.type = 'sine'; shine.type = 'sine';
-    body.frequency.value = frequency; shine.frequency.value = frequency * 3.01;
-    filter.type = 'lowpass'; filter.frequency.value = 2400;
-    gain.gain.setValueAtTime(0.0001, at);
-    gain.gain.linearRampToValueAtTime(level, at + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.9);
-    shineGain.gain.setValueAtTime(level * 0.18, at);
-    shineGain.gain.exponentialRampToValueAtTime(0.0001, at + 0.12);
-    body.connect(gain); shine.connect(shineGain).connect(gain);
-    gain.connect(filter).connect(echo);
-    filter.connect(audio.destination);
-    body.start(at); shine.start(at); body.stop(at + 1); shine.stop(at + 0.2);
-  }
-  let echo;
   function chime(tone) {
     if (mute || !look.sound) return;
-    try {
-      if (!audio) {
-        audio = new AudioContext();
-        // Eco curto e baixo: dá ar ao som sem virar sino.
-        const delay = audio.createDelay(), back = audio.createGain(), wet = audio.createGain();
-        delay.delayTime.value = 0.16; back.gain.value = 0.22; wet.gain.value = 0.18;
-        echo = audio.createGain();
-        echo.connect(delay).connect(back).connect(delay);
-        delay.connect(wet).connect(audio.destination);
-      }
-      // Muitos alertas seguidos: toca uma nota só e mais baixo.
-      const now = audio.currentTime, busy = now - lastChime < 2.5;
-      lastChime = now;
-      const motif = { follow:[0], points:[0], bits:[0], sub:[0, 5], gift:[0, 5, 12], raid:[-5, 0, 5] }[tone] || [0];
-      const notes = busy ? [motif[motif.length - 1]] : motif;
-      const level = busy ? 0.035 : 0.07;
-      notes.forEach((step, index) => pluck(now + index * 0.11, 587.33 * Math.pow(2, step / 12), level));
-    } catch {}
+    window.EnquadraeSounds?.play(look.sound_kind, tone, look.volume ?? 70, media.sound?.data);
   }
   const stage = document.getElementById('stage');
   const queue = [];
   let showing = false;
   let retry = 1000;
-  const tones = { sub:'#b98bff', gift:'#ff6fae', raid:'#3ee0c0', bits:'#ffcf3a', follow:'#9cf04a', points:'#5cc8ff', info:'#e8e8e8' };
+  const tones = { sub:'#b98bff', gift:'#ff6fae', raid:'#3ee0c0', bits:'#ffcf3a', follow:'#9cf04a', points:'#5cc8ff', info:'#e8e8e8', notice:'#d6bcff' };
 
   function enqueue(alert) {
     if (filters[alert.tone] && !look[filters[alert.tone]]) return;
@@ -125,10 +89,22 @@
     const name = document.createElement('div');
     name.className = 'name';
     name.textContent = alert.name;
-    const action = document.createElement('div');
-    action.className = 'action';
-    action.textContent = alert.action;
-    card.append(kind, name, action);
+    // GIF ou imagem: a do evento, senão a geral. Avisos de outros apps não usam.
+    const picture = filters[alert.tone] && (media[alert.tone]?.data || media.all?.data);
+    if (picture) {
+      const img = document.createElement('img');
+      img.className = 'picture';
+      img.alt = '';
+      img.src = picture;
+      card.append(img);
+    }
+    card.append(kind, name);
+    if (alert.action) {
+      const action = document.createElement('div');
+      action.className = 'action';
+      action.textContent = alert.action;
+      card.append(action);
+    }
     if (alert.detail) {
       const detail = document.createElement('div');
       detail.className = 'detail';
@@ -321,9 +297,32 @@
     look = { ...look, ...(config.alerts || {}) };
     document.body.dataset.style = look.style;
     document.body.style.setProperty('--scale', look.scale / 100);
+    // Só baixa um GIF, imagem ou som de novo quando ele mudou.
+    const wanted = config.media || {};
+    for (const key of Object.keys(media)) if (!wanted[key]) delete media[key];
+    for (const [key, version] of Object.entries(wanted)) {
+      if (media[key]?.version === version) continue;
+      media[key] = { version, data:'' };
+      fetch('/alert-media/' + key, { cache:'no-store' }).then(reply => reply.ok ? reply.text() : '')
+        .then(data => { if (media[key]?.version === version) media[key].data = data; }).catch(() => {});
+    }
+  }
+  const media = {};
+
+  // Avisos de outros apps (Stream Deck, n8n…): o servidor já limpou o texto.
+  let lastNotice = null;
+  async function notices() {
+    try {
+      const reply = await (await fetch('/notices' + (lastNotice === null ? '' : '?after=' + lastNotice), { cache:'no-store' })).json();
+      if (lastNotice !== null) for (const item of reply.items || []) {
+        enqueue({ kind:'Aviso', tone:'notice', name:item.title || 'Mensagem', detail:item.text });
+      }
+      lastNotice = reply.last;
+    } catch {}
   }
 
   async function poll() {
+    if (!demo) await notices();
     try {
       const config = await (await fetch('/look', { cache:'no-store' })).json();
       apply(config);

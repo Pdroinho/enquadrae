@@ -103,11 +103,14 @@ impl Provider {
 
     /// Hosts this widget may redirect between while it loads.
     pub(crate) fn allows_navigation(self, url: &Url) -> bool {
+        let local = url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.port() == Some(super::LOCAL_PORT);
         if matches!(self, Self::Twitch) {
-            return url.scheme() == "http"
-                && url.host_str() == Some("127.0.0.1")
-                && url.port() == Some(super::LOCAL_PORT)
-                && matches!(url.path(), "/alerts" | "/twitch-alerts");
+            return local && matches!(url.path(), "/alerts" | "/twitch-alerts");
+        }
+        if matches!(self, Self::Viewers) && local && url.path() == "/viewers" {
+            return true;
         }
         url.scheme() == "https"
             && match (self, url.host_str()) {
@@ -119,11 +122,15 @@ impl Provider {
             }
     }
 
+    fn allows_local(self, url: &Url) -> bool {
+        url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
+    }
+
     fn invalid_link(self) -> &'static str {
         match self {
             Self::Streamlabs => "Copie a URL do widget Alert Box no painel do Streamlabs.",
             Self::Livepix => "Cole o link de incorporação do widget de alertas do LivePix.",
-            Self::Viewers => "Copie a URL do widget Contador de espectadores no Streamlabs.",
+            Self::Viewers => "Entre com a Twitch ou cole o link do Contador de espectadores do Streamlabs.",
             Self::Twitch => "Entre com a Twitch ou informe o canal na aba Chat.",
         }
     }
@@ -145,6 +152,15 @@ impl Provider {
         };
         Some((area.position.x + dx as i32, area.position.y + y as i32))
     }
+}
+
+/// Without a Streamlabs counter, a Twitch account gets the app's own viewer counter.
+pub(crate) fn own_viewers(settings: &super::Settings) -> bool {
+    settings.alerts[Provider::Viewers.index()].secret.is_none() && settings.twitch_account.is_some()
+}
+
+pub(crate) fn own_viewers_url() -> String {
+    format!("http://127.0.0.1:{}/viewers", super::LOCAL_PORT)
 }
 
 fn is_version_path(suffix: &str) -> bool {
@@ -172,6 +188,7 @@ pub fn statuses(app: &AppHandle, settings: &super::Settings) -> [Status; 4] {
     Provider::ALL.map(|provider| Status {
         saved: match provider {
             Provider::Twitch => settings.twitch.is_some(),
+            Provider::Viewers => settings.alerts[provider.index()].secret.is_some() || own_viewers(settings),
             _ => settings.alerts[provider.index()].secret.is_some(),
         },
         opened: app.get_webview_window(provider.label()).is_some(),
@@ -295,8 +312,16 @@ pub async fn show_alert(
         return Err("Essa janela de alertas já está abrindo.".into());
     }
     let _opening = Opening(&runtime.alert_opening[index]);
+    let own = matches!(provider, Provider::Viewers) && input.trim() == "enquadrae";
     let (position, url) = {
-        let settings = runtime.settings.lock().expect("settings lock");
+        let mut settings = runtime.settings.lock().expect("settings lock");
+        if own {
+            if settings.twitch_account.is_none() {
+                return Err("Entre com a Twitch para usar o contador do Enquadraê.".into());
+            }
+            settings.alerts[index].secret = None;
+            super::persist(app, &settings)?;
+        }
         let config = &settings.alerts[index];
         let url = if matches!(provider, Provider::Twitch) {
             if !runtime.local_pages.load(Ordering::Relaxed) {
@@ -310,6 +335,8 @@ pub async fn show_alert(
                 .as_deref()
                 .map(super::twitch_alerts_url)
                 .and_then(|url| Url::parse(&url).ok())
+        } else if matches!(provider, Provider::Viewers) && (own || input.trim().is_empty() && own_viewers(&settings)) {
+            Url::parse(&own_viewers_url()).ok()
         } else if input.trim().is_empty() {
             config
                 .secret
@@ -375,7 +402,7 @@ pub async fn show_alert(
         let _ = overlay.close();
         return Err("Não consegui abrir o widget de alertas.".into());
     }
-    if !matches!(provider, Provider::Twitch) {
+    if !matches!(provider, Provider::Twitch) && !provider.allows_local(&url) {
         super::save_widget_url(app, Some(provider), &url)?;
     }
     super::remember_session(app, Some(provider), Some(false));
