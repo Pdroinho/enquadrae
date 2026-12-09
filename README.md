@@ -48,3 +48,15 @@ O fluxo **Instaladores** do GitHub Actions gera o instalador do Windows e os pac
 ## Criador
 
 Acompanhe [@Pdroinho na Twitch](https://www.twitch.tv/Pdroinho) e [@Pdroinho no X](https://x.com/Pdroinho).
+
+## Licença
+
+Copyright (C) 2026 Pdroinho
+
+O código do Enquadraê é software livre sob a [GNU GPL 3.0 ou posterior](LICENSE). Você pode usar, estudar, modificar e redistribuir, desde que:
+
+- mantenha este aviso de autoria e dê o crédito ao projeto original;
+- distribua qualquer versão modificada também sob a GPL 3.0, com o código aberto;
+- deixe claro o que você mudou.
+
+O nome **Enquadraê** e o logo não fazem parte da licença: uma versão modificada precisa de outro nome e outro logo.
