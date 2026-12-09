@@ -32,6 +32,27 @@ const CHAT_KEEP: usize = 200;
 pub struct AiSettings {
     pub enabled: bool,
     pub token: String,
+    /// AI apps set up from the panel: claude | claude-code | codex.
+    pub clients: Vec<String>,
+}
+
+/// Our id for an MCP client name (Claude sends "claude-ai", Codex "codex-mcp-client"...).
+fn client_id(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    if name.contains("claude") && name.contains("code") {
+        Some("claude-code")
+    } else if name.contains("claude") {
+        Some("claude")
+    } else if name.contains("codex") || name.contains("openai") {
+        Some("codex")
+    } else {
+        None
+    }
+}
+
+/// AI apps that started the Enquadraê tools since the app opened.
+pub fn seen(app: &AppHandle) -> Vec<String> {
+    app.state::<Runtime>().bridge.seen.lock().expect("seen lock").clone()
 }
 
 #[derive(Debug, PartialEq)]
@@ -48,6 +69,7 @@ pub struct Bridge {
     reading: AtomicBool,
     asks: Mutex<HashMap<u64, mpsc::Sender<bool>>>,
     next: AtomicU64,
+    seen: Mutex<Vec<String>>,
 }
 
 /// `POST /mcp` from the `--mcp` process.
@@ -75,6 +97,25 @@ pub fn receive(app: &AppHandle, body: &str, header: impl Fn(&str) -> Option<Stri
     let Ok(call) = serde_json::from_str::<Value>(body) else {
         return notify::error("400 Bad Request", "Pedido inválido.");
     };
+    let hello = call["hello"].as_str();
+    if let Some(client) = hello.or(call["client"].as_str()).filter(|client| !client.is_empty()) {
+        let id = client_id(client).unwrap_or("other").to_owned();
+        let fresh = {
+            let runtime = app.state::<Runtime>();
+            let mut seen = runtime.bridge.seen.lock().expect("seen lock");
+            let fresh = !seen.contains(&id);
+            if fresh {
+                seen.push(id);
+            }
+            fresh
+        };
+        if fresh {
+            publish(app);
+        }
+    }
+    if hello.is_some() {
+        return notify::reply("200 OK", "{}");
+    }
     let name = call["name"].as_str().unwrap_or_default();
     let empty = json!({});
     let args = if call["arguments"].is_object() { &call["arguments"] } else { &empty };
@@ -771,22 +812,69 @@ pub fn ai_connect(window: WebviewWindow, client: String) -> Result<String, Strin
         .map_err(|_| "Não achei o Enquadraê instalado.".to_owned())?
         .to_string_lossy()
         .into_owned();
-    match client.as_str() {
+    let message = match client.as_str() {
         "claude" => {
             for path in claude_desktop_configs()? {
                 add_to_json(&path, &exe)?;
             }
-            Ok("Pronto. Feche o Claude por completo (inclusive na bandeja) e abra de novo.".into())
+            if open::that_detached("claude://").is_ok() {
+                "Abrindo o Claude. Se ele já estava aberto, feche por completo (inclusive na bandeja) e abra de novo."
+            } else {
+                "Pronto. Feche o Claude por completo (inclusive na bandeja) e abra de novo."
+            }
         }
         "claude-code" => {
             add_to_json(&home()?.join(".claude.json"), &exe)?;
-            Ok("Pronto. Abra uma nova sessão do Claude Code.".into())
+            if open_terminal("claude") {
+                "Abri o Claude Code num terminal. Peça algo como \"o que o chat está falando?\"."
+            } else {
+                "Pronto. Abra uma nova sessão do Claude Code."
+            }
         }
         "codex" => {
             add_to_codex(&exe)?;
-            Ok("Pronto. Abra o Codex de novo.".into())
+            if open_terminal("codex") {
+                "Abri o Codex num terminal. Peça algo como \"o que o chat está falando?\"."
+            } else {
+                "Pronto. Abra o Codex de novo."
+            }
         }
-        _ => Err("Cliente desconhecido.".into()),
+        _ => return Err("Cliente desconhecido.".into()),
+    };
+    let app = window.app_handle();
+    {
+        let runtime = app.state::<Runtime>();
+        let mut settings = runtime.settings.lock().expect("settings lock");
+        if !settings.ai.clients.contains(&client) {
+            settings.ai.clients.push(client);
+            persist(app, &settings)?;
+        }
+    }
+    publish(app);
+    Ok(message.into())
+}
+
+/// Opens a new terminal window running an AI command line app, if it is installed.
+fn open_terminal(program: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let installed = std::process::Command::new("where")
+            .arg(program)
+            .creation_flags(0x0800_0000)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        installed
+            && std::process::Command::new("cmd")
+                .args(["/c", "start", "", "cmd", "/k", program])
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = program;
+        false
     }
 }
 

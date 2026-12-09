@@ -66,7 +66,7 @@
   };
 
   /** kind: one of kinds or "custom"; volume 0–100; file: data URL of the person's own sound. */
-  function play(kind, tone, volume = 70, file) {
+  function play(kind, tone, volume = 70, file, preview = false) {
     const scale = Math.max(0, Math.min(100, volume)) / 100;
     if (!scale) return;
     if (kind === 'custom') {
@@ -80,8 +80,9 @@
     try {
       context();
       // Muitos alertas seguidos: toca uma nota só e mais baixo.
-      const now = audio.currentTime, busy = now - lastPlay < 2.5;
-      lastPlay = now;
+      // A prévia do painel sempre toca inteira, no volume escolhido.
+      const now = audio.currentTime, busy = !preview && now - lastPlay < 2.5;
+      if (!preview) lastPlay = now;
       const motif = motifs[tone] || [0];
       const steps = busy ? [motif[motif.length - 1]] : motif;
       (kinds[kind] || kinds.kalimba)(now + 0.02, steps, (busy ? 0.05 : 0.1) * scale);

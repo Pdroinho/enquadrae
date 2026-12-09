@@ -71,6 +71,9 @@
   function enqueue(alert) {
     if (filters[alert.tone] && !look[filters[alert.tone]]) return;
     if (alert.tone === 'bits' && alert.amount < look.min_bits) return;
+    // Texto da pessoa no lugar da frase padrão: {quantidade} e {recompensa} viram o valor.
+    const own = filters[alert.tone] && (look.texts || {})[alert.tone];
+    if (own) alert.action = own.replace(/\{quantidade\}/gi, alert.amount ?? '').replace(/\{recompensa\}/gi, alert.reward || '');
     queue.push(alert);
     if (queue.length > 30) queue.shift();
     if (!showing) next();
@@ -157,7 +160,7 @@
           const count = Number(tags['msg-param-mass-gift-count'] || 1);
           giftBatches.set(tags['user-id'], count);
           setTimeout(() => giftBatches.delete(tags['user-id']), 60000);
-          enqueue({ kind:'Presente', tone:'gift', name, action:`presenteou ${plural(count, 'inscrição', 'inscrições')}!` });
+          enqueue({ kind:'Presente', tone:'gift', name, amount:count, action:`presenteou ${plural(count, 'inscrição', 'inscrições')}!` });
           break;
         }
         case 'subgift': {
@@ -168,7 +171,7 @@
           break;
         }
         case 'raid':
-          enqueue({ kind:'Raid', tone:'raid', name:tags['msg-param-displayName'] || name, action:`chegou com ${plural(Number(tags['msg-param-viewerCount'] || 0), 'pessoa', 'pessoas')}!` });
+          enqueue({ kind:'Raid', tone:'raid', name:tags['msg-param-displayName'] || name, amount:Number(tags['msg-param-viewerCount'] || 0), action:`chegou com ${plural(Number(tags['msg-param-viewerCount'] || 0), 'pessoa', 'pessoas')}!` });
           break;
         case 'giftpaidupgrade':
         case 'primepaidupgrade':
@@ -215,15 +218,15 @@
         enqueue({ kind:'Renovação', tone:'sub', name, action:`renovou${tierName(e.tier)}!`, detail:[e.cumulative_months ? `${plural(e.cumulative_months, 'mês', 'meses')} de inscrição` : '', e.message?.text].filter(Boolean).join(' · ') });
         break;
       case 'channel.subscription.gift':
-        enqueue({ kind:'Presente', tone:'gift', name:e.is_anonymous ? 'Anônimo' : name, action:`presenteou ${plural(e.total, 'inscrição', 'inscrições')}!` });
+        enqueue({ kind:'Presente', tone:'gift', name:e.is_anonymous ? 'Anônimo' : name, amount:e.total, action:`presenteou ${plural(e.total, 'inscrição', 'inscrições')}!` });
         break;
       case 'channel.cheer':
         enqueue({ kind:'Bits', tone:'bits', name:e.is_anonymous ? 'Anônimo' : name, amount:e.bits, action:`mandou ${plural(e.bits, 'bit', 'bits')}!`, detail:(e.message || '').replace(/\b[a-z]+\d+\b/gi, '').replace(/\s+/g, ' ').trim() });
         break;
       case 'channel.raid':
-        enqueue({ kind:'Raid', tone:'raid', name:e.from_broadcaster_user_name, action:`chegou com ${plural(e.viewers, 'pessoa', 'pessoas')}!` }); break;
+        enqueue({ kind:'Raid', tone:'raid', name:e.from_broadcaster_user_name, amount:e.viewers, action:`chegou com ${plural(e.viewers, 'pessoa', 'pessoas')}!` }); break;
       case 'channel.channel_points_custom_reward_redemption.add':
-        enqueue({ kind:'Pontos', tone:'points', name, action:`resgatou ${e.reward?.title || 'uma recompensa'}!`, detail:e.user_input }); break;
+        enqueue({ kind:'Pontos', tone:'points', name, reward:e.reward?.title || 'uma recompensa', action:`resgatou ${e.reward?.title || 'uma recompensa'}!`, detail:e.user_input }); break;
     }
   }
 

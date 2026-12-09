@@ -2,6 +2,15 @@
 
 O desenvolvimento começou com o nome **Chat da Live**. Este histórico reúne as mudanças recuperadas do protótipo e dos instaladores locais. O código versionado no Git começa na versão 2.5.1.
 
+## 2.7.1
+
+- O chat e os alertas voltam para cima quando um jogo ou app tenta ficar por cima deles.
+- As janelas voltam exatamente onde você deixou, mesmo bem no topo da tela, e não descem mais ao travar.
+- Frase própria para cada alerta, com {quantidade} e {recompensa}.
+- Som do alerta revisto: seu som aparece com nome, dá pra usar, trocar ou remover; o volume agora toca a prévia certa enquanto você arrasta.
+- Ao conectar um app de IA, o Enquadraê abre o app e mostra quando ele está conectado.
+- Painel mais leve: sons e imagens dos alertas não trafegam mais a cada atualização.
+
 ## 2.7.0
 
 - Assistente de IA (opcional, desligado por padrão): o Claude, o Claude Code ou o Codex leem o chat e veem a live; trocam título e categoria; criam clipe, marcador, enquete e palpite; dão shoutout, raid e anúncio; e moderam (apagar, limpar, silenciar, banir, modos do chat, VIP e moderador). Tudo que mexe no canal pede Permitir ou Negar no Enquadraê antes.

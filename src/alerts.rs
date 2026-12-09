@@ -350,7 +350,7 @@ pub async fn show_alert(
         (config.position, url.ok_or(provider.invalid_link())?)
     };
     let previous_position = if let Some(overlay) = app.get_webview_window(provider.label()) {
-        let current = overlay.outer_position().ok().map(|p| (p.x, p.y));
+        let current = overlay.inner_position().ok().map(|p| (p.x, p.y));
         overlay
             .destroy()
             .map_err(|_| "Não consegui fechar a janela anterior.")?;

@@ -31,7 +31,6 @@ import { SignOutIcon as SignOut } from '@phosphor-icons/react/dist/csr/SignOut';
 import { SparkleIcon as Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { HouseIcon as House } from '@phosphor-icons/react/dist/csr/House';
 import { PaletteIcon as Palette } from '@phosphor-icons/react/dist/csr/Palette';
-import { PlugsConnectedIcon as Plugs } from '@phosphor-icons/react/dist/csr/PlugsConnected';
 import { CheckCircleIcon as Check } from '@phosphor-icons/react/dist/csr/CheckCircle';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { ArrowClockwiseIcon as Refresh } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
@@ -314,14 +313,14 @@ function Toggle({ label, hint, checked, onChange, disabled }) {
   </label>;
 }
 
-function Slider({ label, value, min, max, step = 1, unit, onCommit }) {
+function Slider({ label, value, min, max, step = 1, unit, onCommit, onDrag }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   const commit = () => { if (draft !== value) onCommit(draft); };
   return <label className="slider">
     <span>{label}</span><output>{draft}{unit}</output>
     <input type="range" min={min} max={max} step={step} value={draft} style={{ '--fill':`${(draft - min) / (max - min) * 100}%` }}
-      onChange={event => setDraft(Number(event.target.value))} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/>
+      onChange={event => { const next = Number(event.target.value); setDraft(next); onDrag?.(next); }} onPointerUp={commit} onKeyUp={commit} onBlur={commit}/>
   </label>;
 }
 
@@ -338,6 +337,22 @@ function Section({ title, icon:Icon, children, aside }) {
     <header><span className="card-icon"><Icon size={18} weight="duotone"/></span><h2>{title}</h2>{aside}</header>
     {children}
   </section>;
+}
+
+/** Sound and picture files, fetched once per version: the snapshot only carries versions. */
+const mediaCache = {};
+function useMedia(versions) {
+  const [, bump] = useState(0);
+  const wanted = JSON.stringify(versions || {});
+  useEffect(() => {
+    const now = versions || {};
+    for (const key of Object.keys(mediaCache)) if (!now[key]) delete mediaCache[key];
+    for (const [key, version] of Object.entries(now)) {
+      if (mediaCache[key]?.version === version) continue;
+      invoke('alert_media', { key }).then(data => { mediaCache[key] = { version, data }; bump(n => n + 1); }).catch(() => {});
+    }
+  }, [wanted]);
+  return key => (versions?.[key] && mediaCache[key]?.version === versions[key]) ? mediaCache[key].data : null;
 }
 
 function useLook(state, setState, report) {
@@ -366,7 +381,7 @@ function Live({ src, label, children }) {
 function Step({ done, logo, title, optional, text, children }) {
   return <li className="step" data-done={done}>
     <span className={`step-mark logo-tile ${logo}`}>
-      {logo === 'ai' ? <AiLogos/> : <span className={`brand ${logo}`} aria-hidden="true"/>}
+      {logo === 'ai' ? <><span className="ai-half claude"><span className="brand"/></span><span className="ai-half openai"><span className="brand"/></span></> : <span className={`brand ${logo}`} aria-hidden="true"/>}
       {done && <span className="step-check"><Check size={11} weight="bold"/></span>}
     </span>
     <div className="step-text"><b>{title}{optional && <span className="tag">Opcional</span>}</b><p>{text}</p></div>
@@ -392,13 +407,25 @@ function AiStep({ state, setState, run, report, busy }) {
   const grant = () => run(async () => { await invoke('twitch_login', { extended:true }); report('Na janela da Twitch, clique em Autorizar. Aparecem permissões novas para o assistente.'); });
   const [picking, setPicking] = useState(false);
   const link = client => run(async () => { report(await invoke('ai_connect', { client })); setPicking(false); });
+  const apps = state?.ai_clients || [];
+  const seen = (state?.ai_seen || []).filter(id => AI_CLIENTS.some(client => client.id === id));
+  const name = id => AI_CLIENTS.find(client => client.id === id)?.label || id;
   const text = !twitch ? 'Entre com a Twitch primeiro.'
     : !on ? 'Peça ao Claude ou ao Codex para ler o chat, trocar o título, criar enquete. Tudo que mexe no canal pede sua confirmação aqui.'
     : !ready ? 'Falta autorizar as permissões novas na Twitch.'
-    : picking ? 'Qual app de IA você usa? Ele é configurado sozinho.'
+    : picking ? 'Qual app de IA você usa? Ele é configurado e aberto sozinho.'
+    : seen.length ? `Conectado ao ${seen.map(name).join(' e ')}. Converse com ele, por exemplo: "o que o chat está falando?"`
+    : apps.length ? `Configurado. Assim que o ${apps.map(name).join(' ou ')} abrir, aparece Conectado aqui.`
     : 'Ligado. Conecte o app de IA que você usa (só uma vez) e converse com ele.';
   return <Step logo="ai" optional done={ready} title="Assistente de IA" text={text}>
-    {twitch && !on && <button type="button" disabled={busy} onClick={() => run(async () => { setState(await invoke('ai_enable', { on:true })); if (!state?.ai_ready) await grant(); })}><AiLogos/> Ligar</button>}
+    {ready && !picking && apps.length > 0 && <div className="ai-apps">{apps.map(id => {
+      const client = AI_CLIENTS.find(item => item.id === id);
+      const live = seen.includes(id);
+      return <span className="ai-app" key={id} data-on={live} title={live ? 'Conectado' : 'Esperando o app abrir'}>
+        <span className={`ai-mark ${client?.logo || 'claude'}`} aria-hidden="true"><span className="brand"/></span>
+        {name(id)} <i aria-hidden="true"/>{live ? 'Conectado' : 'Esperando abrir'}</span>;
+    })}</div>}
+    {twitch && !on && <button type="button" disabled={busy} onClick={() => run(async () => { setState(await invoke('ai_enable', { on:true })); if (!state?.ai_ready) await grant(); })}>Ligar</button>}
     {on && !ready && <button type="button" disabled={busy} onClick={grant}><SignIn size={15}/> Dar permissões</button>}
     {ready && (picking
       ? <div className="ai-pick" role="group" aria-label="App de IA">
@@ -409,7 +436,7 @@ function AiStep({ state, setState, run, report, busy }) {
             </button>)}
           <button type="button" className="icon-button" aria-label="Voltar" onClick={() => setPicking(false)}><CloseIcon size={14}/></button>
         </div>
-      : <button type="button" disabled={busy} onClick={() => setPicking(true)}><Plugs size={15}/> Conectar app de IA</button>)}
+      : <button type="button" className={seen.length ? 'small' : 'primary'} disabled={busy} onClick={() => setPicking(true)}>{apps.length ? 'Conectar outro' : 'Conectar app'} <ArrowRight size={15}/></button>)}
     {on && !picking && <button type="button" className="quiet small" disabled={busy} onClick={() => run(async () => setState(await invoke('ai_enable', { on:false })))}>Desligar</button>}
   </Step>;
 }
@@ -613,6 +640,28 @@ function TwitchSource({ state, setState, report, disabled }) {
 /* ---------- Alertas ---------- */
 
 const events = [['follow', 'Follows'], ['sub', 'Inscrições'], ['gift', 'Presentes'], ['bits', 'Bits'], ['raid', 'Raids'], ['points', 'Pontos']];
+const EVENT_TEXT = { follow:'começou a seguir!', sub:'se inscreveu!', gift:'presenteou {quantidade} inscrições!', bits:'mandou {quantidade} bits!', raid:'chegou com {quantidade} pessoas!', points:'resgatou {recompensa}!' };
+
+/** One event: on or off, its own line, its picture and a test. */
+function EventRow({ id, label, alerts, patch, hint, file, setError, onTest, testable }) {
+  const saved = alerts.texts?.[id] || '';
+  const [draft, setDraft] = useState(saved);
+  useEffect(() => setDraft(saved), [saved]);
+  const commit = () => {
+    const text = draft.trim();
+    if (text === saved) return;
+    const texts = { ...(alerts.texts || {}) };
+    if (text) texts[id] = text; else delete texts[id];
+    patch('alerts', { texts });
+  };
+  return <div className="event-row" data-on={alerts[id]}>
+    <Toggle label={label} hint={hint} checked={alerts[id]} onChange={on => patch('alerts', { [id]:on })}/>
+    <input className="event-text" value={draft} maxLength={120} placeholder={EVENT_TEXT[id]} aria-label={`Frase do alerta de ${label}`}
+      onChange={event => setDraft(event.target.value)} onBlur={commit} onKeyDown={event => event.key === 'Enter' && event.currentTarget.blur()}/>
+    <ImageSlot slot={id} small label={`Imagem de ${label}`} file={file} setError={setError}/>
+    <button type="button" className="quiet small" disabled={!testable} onClick={onTest}>Testar</button>
+  </div>;
+}
 
 function Alerts({ state, setState, reload }) {
   const { notice, report, busy, run } = useAction();
@@ -624,6 +673,7 @@ function Alerts({ state, setState, reload }) {
   const setSource = next => { localStorage.setItem('alert-source', next); setSourceRaw(next); };
   const sl = state?.alerts?.[0];
   const [imageError, setImageError] = useState('');
+  const file = useMedia(state?.media);
   const test = kind => value?.opened
     ? run(() => invoke('alert_test', { provider:'twitch', kind }))
     : run(async () => { setState(await invoke('show_alert', { provider:'twitch', input:'' })); setTimeout(() => invoke('alert_test', { provider:'twitch', kind }).catch(() => {}), 1200); });
@@ -643,23 +693,19 @@ function Alerts({ state, setState, reload }) {
             <Slider label="Tamanho" value={alerts.scale} min={60} max={160} step={5} unit="%" onCommit={scale => patch('alerts', { scale })}/>
             <Slider label="Tempo na tela" value={alerts.duration} min={3} max={20} unit=" s" onCommit={duration => patch('alerts', { duration })}/>
             <div className="image-row">
-              <ImageSlot slot="all" label="Imagem de todos os alertas" alerts={alerts} patch={patch} setError={setImageError}/>
+              <ImageSlot slot="all" label="Imagem de todos os alertas" file={file} setError={setImageError}/>
               <div><b>Imagem ou GIF</b><p className="helper">Aparece em cima do texto em todos os alertas. Para usar uma diferente num evento, clique no quadradinho dele abaixo.</p></div>
             </div>
             {imageError && <p className="hint error">{imageError}</p>}
           </Section>
           <Section title="Quais eventos" icon={Bell}>
-            <div className="event-grid">{events.map(([id, label]) => <div className="event" key={id} data-on={alerts[id]}>
-              <Toggle label={label} hint={id === 'follow' || id === 'points' ? (state?.twitch_login ? null : 'Precisa do login') : null}
-                checked={alerts[id]} onChange={on => patch('alerts', { [id]:on })}/>
-              <div className="event-foot">
-                <button type="button" className="quiet small" disabled={busy || !state?.twitch} onClick={() => test(id)}>Testar</button>
-                <ImageSlot slot={id} small label={`Imagem de ${label}`} alerts={alerts} patch={patch} setError={setImageError}/>
-              </div>
-            </div>)}</div>
+            <div className="event-rows">{events.map(([id, label]) => <EventRow key={id} id={id} label={label} alerts={alerts} patch={patch} file={file}
+              setError={setImageError} hint={id === 'follow' || id === 'points' ? (state?.twitch_login ? null : 'Precisa do login') : null}
+              testable={!busy && Boolean(state?.twitch)} onTest={() => test(id)}/>)}</div>
+            <p className="helper">Deixe em branco para a frase padrão. O nome da pessoa aparece sempre; {'{quantidade}'} vira o número.</p>
             <Slider label="Bits mínimos para alertar" value={alerts.min_bits} min={1} max={1000} unit="" onCommit={min_bits => patch('alerts', { min_bits })}/>
           </Section>
-          <AlertSound alerts={alerts} patch={patch}/>
+          <AlertSound alerts={alerts} patch={patch} file={file} setState={setState}/>
         </>}
         <LivePix value={state?.alerts?.[1]} reload={reload} setState={setState}/>
         <ScreenSound state={state} setState={setState}/>
@@ -733,15 +779,11 @@ function Provider({ item, value, setState, reload }) {
 const MAX_IMAGE = 2_000_000;
 
 /** A GIF or picture for every alert ("all") or for one event. */
-function ImageSlot({ slot, label, alerts, patch, setError, small }) {
+function ImageSlot({ slot, label, file: media, setError, small }) {
   const file = useRef(null);
-  const image = alerts.images?.[slot];
-  const inherited = !image && slot !== 'all' && alerts.images?.all;
-  const set = value => {
-    const images = { ...(alerts.images || {}) };
-    if (value) images[slot] = value; else delete images[slot];
-    patch('alerts', { images });
-  };
+  const image = media(slot);
+  const inherited = !image && slot !== 'all' && media('all');
+  const set = value => invoke('set_alert_media', { key:slot, data:value }).then(() => setError('')).catch(error => setError(labelError(error)));
   const load = event => {
     const chosen = event.target.files?.[0];
     event.target.value = '';
@@ -749,7 +791,7 @@ function ImageSlot({ slot, label, alerts, patch, setError, small }) {
     if (!/^image\/(gif|png|webp|jpeg)$/.test(chosen.type)) return setError('Use GIF, PNG, WebP ou JPG.');
     if (chosen.size > MAX_IMAGE) return setError('Essa imagem passa de 2 MB. Use uma menor.');
     const reader = new FileReader();
-    reader.onload = () => { setError(''); set(reader.result); };
+    reader.onload = () => set(reader.result);
     reader.readAsDataURL(chosen);
   };
   return <span className={small ? 'image-slot small' : 'image-slot'} data-set={Boolean(image)}>
@@ -768,12 +810,17 @@ const SOUNDS = [['kalimba', 'Kalimba'], ['moeda', 'Moeda'], ['sino', 'Sino'], ['
 const MAX_SOUND = 1_000_000;
 
 /** Which sound the alerts play: a built-in one or the person's own file. */
-function AlertSound({ alerts, patch }) {
+function AlertSound({ alerts, patch, file: media, setState }) {
   const [error, setError] = useState('');
   const file = useRef(null);
-  const listen = (kind, sound_file = alerts.sound_file) =>
-    window.EnquadraeSounds?.play(kind, 'sub', alerts.volume, sound_file);
+  const own = media('sound');
+  const hasOwn = Boolean(alerts && (own || alerts.sound_kind === 'custom'));
+  const [ownName, setOwnName] = useState(() => localStorage.getItem('sound-name') || 'Meu som');
+  const last = useRef(0);
+  const listen = (kind, volume = alerts.volume, data = own) => window.EnquadraeSounds?.play(kind, 'sub', volume, data, true);
   const pick = kind => { patch('alerts', { sound_kind:kind, sound:true }); listen(kind); };
+  const save = data => invoke('set_alert_media', { key:'sound', data }).then(next => { setState(next); setError(''); return true; })
+    .catch(failure => { setError(labelError(failure)); return false; });
   const load = event => {
     const chosen = event.target.files?.[0];
     event.target.value = '';
@@ -781,29 +828,40 @@ function AlertSound({ alerts, patch }) {
     if (!chosen.type.startsWith('audio/')) return setError('Escolha um arquivo de áudio, como MP3 ou WAV.');
     if (chosen.size > MAX_SOUND) return setError('Esse som passa de 1 MB. Use um mais curto.');
     const reader = new FileReader();
-    reader.onload = () => {
-      setError('');
-      patch('alerts', { sound_kind:'custom', sound_file:reader.result, sound:true });
-      listen('custom', reader.result);
+    reader.onload = async () => {
+      if (!await save(reader.result)) return;
+      const title = chosen.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Meu som';
+      localStorage.setItem('sound-name', title); setOwnName(title);
+      listen('custom', alerts.volume, reader.result);
     };
     reader.readAsDataURL(chosen);
   };
+  // Enquanto arrasta, toca de leve a cada passo, já no volume novo.
+  const drag = volume => { const now = Date.now(); if (now - last.current < 160) return; last.current = now; listen(alerts.sound_kind, volume); };
   const on = alerts.sound;
+  const using = alerts.sound_kind === 'custom';
   return <Section title="Som do alerta" icon={on ? SpeakerOn : SpeakerOff}
     aside={<Toggle label="Tocar som" checked={on} onChange={sound => patch('alerts', { sound })}/>}>
     <div className="sound-picks" role="radiogroup" aria-label="Som" data-off={!on}>
       {SOUNDS.map(([id, label]) => <button type="button" role="radio" key={id} aria-checked={alerts.sound_kind === id} disabled={!on}
-        onClick={() => pick(id)}><span className="sound-wave" aria-hidden="true"><i/><i/><i/></span>{label}</button>)}
-      <button type="button" role="radio" aria-checked={alerts.sound_kind === 'custom'} disabled={!on}
-        onClick={() => alerts.sound_file ? pick('custom') : file.current?.click()}>
-        <Upload size={15}/>{alerts.sound_file ? 'Meu som' : 'Enviar som'}</button>
+        onClick={() => pick(id)}>{label}</button>)}
     </div>
+    {hasOwn
+      ? <div className="sound-own" data-active={using}>
+          <Upload size={18}/>
+          <span className="file"><b>{ownName}</b><small>Seu som enviado</small></span>
+          {using ? <span className="using">Em uso</span>
+            : <button type="button" className="small" disabled={!on} onClick={() => pick('custom')}>Usar</button>}
+          <button type="button" className="quiet small" onClick={() => file.current?.click()}>Trocar</button>
+          <button type="button" className="icon-button" aria-label="Remover meu som" title="Remover" onClick={() => save(null)}><CloseIcon size={14}/></button>
+        </div>
+      : <button type="button" className="sound-drop" disabled={!on} onClick={() => file.current?.click()}>
+          <Upload size={16}/> Enviar meu som <small>MP3 ou WAV, até 1 MB</small></button>}
     <input ref={file} type="file" accept="audio/*" hidden onChange={load}/>
     {on && <>
-      <Slider label="Volume" value={alerts.volume} min={0} max={100} step={5} unit="%" onCommit={volume => { patch('alerts', { volume }); window.EnquadraeSounds?.play(alerts.sound_kind, 'sub', volume, alerts.sound_file); }}/>
+      <Slider label="Volume" value={alerts.volume} min={0} max={100} step={5} unit="%" onDrag={drag} onCommit={volume => patch('alerts', { volume })}/>
       <div className="provider-actions">
         <button type="button" onClick={() => listen(alerts.sound_kind)}><Play size={15} weight="fill"/> Ouvir</button>
-        {alerts.sound_file && <button type="button" className="quiet" onClick={() => file.current?.click()}>Trocar meu som</button>}
       </div>
     </>}
     {error && <p className="hint error">{error}</p>}

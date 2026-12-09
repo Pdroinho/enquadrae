@@ -361,12 +361,15 @@ struct Snapshot {
     twitch_login: Option<String>,
     twitch_client: bool,
     look: look::Look,
+    media: std::collections::BTreeMap<String, String>,
     obs_port: u16,
     local_base: String,
     notify_enabled: bool,
     ai_enabled: bool,
     ai_ready: bool,
     viewers_own: bool,
+    ai_clients: Vec<String>,
+    ai_seen: Vec<String>,
 }
 
 fn config(app: &AppHandle) -> Result<PathBuf, String> {
@@ -543,7 +546,8 @@ fn ensure_sender(window: &WebviewWindow) -> Result<(), String> {
 
 fn snapshot(app: &AppHandle) -> Snapshot {
     let runtime = app.state::<Runtime>();
-    let settings = runtime.settings.lock().expect("settings lock");
+    let mut settings = runtime.settings.lock().expect("settings lock");
+    let (look_light, media) = look::light(&mut settings.look);
     Snapshot {
         prefs: settings.prefs.clone(),
         saved: settings.secret.is_some(),
@@ -559,7 +563,8 @@ fn snapshot(app: &AppHandle) -> Snapshot {
             .map(|account| account.login.clone()),
         twitch_client: settings.twitch_client_id.is_some()
             || option_env!("ENQUADRAE_TWITCH_CLIENT_ID").is_some(),
-        look: settings.look.clone(),
+        look: look_light,
+        media,
         obs_port: settings.obs.port,
         local_base: format!("http://127.0.0.1:{LOCAL_PORT}"),
         notify_enabled: settings.notify.enabled,
@@ -569,6 +574,8 @@ fn snapshot(app: &AppHandle) -> Snapshot {
             .as_ref()
             .is_some_and(|account| account.extended),
         viewers_own: alerts::own_viewers(&settings),
+        ai_clients: settings.ai.clients.clone(),
+        ai_seen: bridge::seen(app),
     }
 }
 
@@ -625,18 +632,33 @@ fn restore_position(window: &WebviewWindow, position: Option<(i32, i32)>) {
     let Ok(monitors) = window.available_monitors() else {
         return;
     };
-    if let Some(monitor) = monitors.iter().find(|monitor| {
+    // A window dragged to the very top or edge sits a little off the work area (title bar,
+    // invisible borders), so use the nearest monitor and keep a margin instead of giving up.
+    let distance = |monitor: &tauri::Monitor| {
         let area = monitor.work_area();
-        let p = area.position;
-        x >= p.x
-            && y >= p.y
-            && x < p.x.saturating_add(area.size.width as i32)
-            && y < p.y.saturating_add(area.size.height as i32)
-    }) {
+        let (left, top) = (area.position.x, area.position.y);
+        let right = left.saturating_add(area.size.width as i32);
+        let bottom = top.saturating_add(area.size.height as i32);
+        let dx = (left - x).max(0).max(x - right);
+        let dy = (top - y).max(0).max(y - bottom);
+        i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)
+    };
+    if let Some(monitor) = monitors.iter().min_by_key(|monitor| distance(monitor)) {
+        const SLACK: i32 = 48;
         let area = monitor.work_area();
-        let max_x = area.position.x + area.size.width.saturating_sub(size.width) as i32;
-        let max_y = area.position.y + area.size.height.saturating_sub(size.height) as i32;
-        let _ = window.set_position(tauri::PhysicalPosition::new(x.min(max_x), y.min(max_y)));
+        let min_x = area.position.x - SLACK;
+        let min_y = area.position.y - SLACK;
+        let max_x = (area.position.x + area.size.width.saturating_sub(size.width) as i32 + SLACK).max(min_x);
+        let max_y = (area.position.y + area.size.height.saturating_sub(size.height) as i32 + SLACK).max(min_y);
+        let (x, y) = (x.clamp(min_x, max_x), y.clamp(min_y, max_y));
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        // Saved positions are the content's corner: move the frame so the content lands there.
+        if let (Ok(outer), Ok(inner)) = (window.outer_position(), window.inner_position()) {
+            let (dx, dy) = (inner.x - outer.x, inner.y - outer.y);
+            if dx != 0 || dy != 0 {
+                let _ = window.set_position(tauri::PhysicalPosition::new(x - dx, y - dy));
+            }
+        }
     }
 }
 
@@ -783,7 +805,8 @@ async fn show_chat(window: WebviewWindow, input: String, demo: bool) -> Result<S
 }
 
 fn remember_position(app: &AppHandle, overlay: &WebviewWindow, provider: Option<alerts::Provider>) {
-    if let Ok(position) = overlay.outer_position() {
+    // The content's corner: it stays put when locking hides the title bar.
+    if let Ok(position) = overlay.inner_position() {
         let runtime = app.state::<Runtime>();
         let mut settings = runtime.settings.lock().expect("settings lock");
         let slot = match provider {
@@ -838,6 +861,50 @@ fn close_chat(window: WebviewWindow) -> Result<(), String> {
 
 #[cfg(not(windows))]
 fn suppress_window_outline(_overlay: &WebviewWindow, _locked: bool) {}
+
+/// Games and apps that set themselves "always on top" (or grab the foreground) can end up
+/// above the overlays. Windows lets the latest topmost window win, so reclaim the top
+/// whenever the foreground window changes, and every couple of seconds just in case.
+#[cfg(windows)]
+fn keep_on_top(app: AppHandle) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, IsWindowVisible, SetWindowPos, HWND_TOPMOST, SWP_ASYNCWINDOWPOS,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    };
+    std::thread::spawn(move || {
+        let mut last_foreground = 0isize;
+        let mut ticks = 0u32;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            ticks = ticks.wrapping_add(1);
+            let foreground = unsafe { GetForegroundWindow() } as isize;
+            if foreground == last_foreground && ticks % 8 != 0 {
+                continue;
+            }
+            last_foreground = foreground;
+            let labels = std::iter::once(OVERLAY).chain(alerts::Provider::ALL.iter().map(|p| p.label()));
+            for label in labels {
+                let Some(window) = app.get_webview_window(label) else { continue };
+                let Ok(hwnd) = window.hwnd() else { continue };
+                let hwnd = hwnd.0.cast();
+                if hwnd as isize == foreground || unsafe { IsWindowVisible(hwnd) } == 0 {
+                    continue;
+                }
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+                    );
+                }
+            }
+        }
+    });
+}
 
 #[cfg(windows)]
 fn suppress_window_outline(overlay: &WebviewWindow, locked: bool) {
@@ -1167,6 +1234,8 @@ fn main() {
         .manage(Runtime::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
+            #[cfg(windows)]
+            keep_on_top(app.handle().clone());
             let runtime = app.state::<Runtime>();
             if let Some(mut saved) = config(app.handle())
                 .ok()
@@ -1302,6 +1371,8 @@ fn main() {
             creator_link,
             chat_source,
             look::set_look,
+            look::set_alert_media,
+            look::alert_media,
             obs_settings,
             save_obs_settings,
             obs_source_url,

@@ -56,6 +56,8 @@ pub struct AlertLook {
     pub sound_file: String,
     /// GIF or picture shown above the text: "all" for every alert, or one per event.
     pub images: BTreeMap<String, String>,
+    /// The person's own line per event, in place of "começou a seguir!" and the like.
+    pub texts: BTreeMap<String, String>,
     /// sticker | bar | plain
     pub style: String,
 }
@@ -77,6 +79,7 @@ impl Default for AlertLook {
             volume: 70,
             sound_file: String::new(),
             images: BTreeMap::new(),
+            texts: BTreeMap::new(),
             style: "plain".into(),
         }
     }
@@ -107,6 +110,69 @@ fn version(data: &str) -> String {
     format!("{:x}-{hash:x}", bytes.len())
 }
 
+/// The look without the sound and picture files (they can be megabytes), plus a version
+/// for each file so readers fetch one again only when it changed.
+pub fn light(look: &mut Look) -> (Look, BTreeMap<String, String>) {
+    let images = std::mem::take(&mut look.alerts.images);
+    let sound = std::mem::take(&mut look.alerts.sound_file);
+    let copy = look.clone();
+    let mut media: BTreeMap<String, String> =
+        images.iter().map(|(key, image)| (key.clone(), version(image))).collect();
+    if !sound.is_empty() {
+        media.insert("sound".into(), version(&sound));
+    }
+    look.alerts.images = images;
+    look.alerts.sound_file = sound;
+    (copy, media)
+}
+
+/// The sound or a picture as a data URL, for the panel.
+#[tauri::command]
+pub fn alert_media(window: WebviewWindow, key: String) -> Result<Option<String>, String> {
+    ensure_sender(&window)?;
+    Ok(media(window.app_handle(), &key))
+}
+
+/// Saves or removes the sound ("sound") or a picture ("all", "follow"...).
+#[tauri::command]
+pub fn set_alert_media(window: WebviewWindow, key: String, data: Option<String>) -> Result<Snapshot, String> {
+    ensure_sender(&window)?;
+    let app = window.app_handle();
+    {
+        let runtime = app.state::<Runtime>();
+        let mut settings = runtime.settings.lock().expect("settings lock");
+        let previous = settings.look.clone();
+        let alerts = &mut settings.look.alerts;
+        let data = data.unwrap_or_default();
+        let adding = !data.is_empty();
+        if key == "sound" {
+            alerts.sound_file = data;
+            alerts.sound_kind = if alerts.sound_file.is_empty() { "kalimba" } else { "custom" }.into();
+        } else if IMAGE_KEYS.contains(&key.as_str()) {
+            if data.is_empty() {
+                alerts.images.remove(&key);
+            } else {
+                alerts.images.insert(key.clone(), data);
+            }
+        } else {
+            return Err("Arquivo desconhecido.".into());
+        }
+        settings.look.normalize();
+        let kept = if key == "sound" {
+            !settings.look.alerts.sound_file.is_empty()
+        } else {
+            settings.look.alerts.images.contains_key(&key)
+        };
+        if adding && !kept {
+            settings.look = previous;
+            return Err("Esse arquivo não serve. Use um menor ou de outro formato.".into());
+        }
+        persist(app, &settings)?;
+    }
+    publish(app);
+    Ok(snapshot(app))
+}
+
 /// The sound or a picture, as a data URL, for the alert page.
 pub fn media(app: &tauri::AppHandle, key: &str) -> Option<String> {
     let runtime = app.state::<Runtime>();
@@ -134,6 +200,10 @@ impl Look {
         if !alerts.sound_file.starts_with("data:audio/") || alerts.sound_file.len() > MAX_SOUND {
             alerts.sound_file.clear();
         }
+        alerts.texts.retain(|key, text| {
+            *text = text.trim().chars().filter(|c| !c.is_control()).take(120).collect();
+            key != "all" && IMAGE_KEYS.contains(&key.as_str()) && !text.is_empty()
+        });
         alerts.images.retain(|key, image| {
             IMAGE_KEYS.contains(&key.as_str())
                 && image.len() <= MAX_IMAGE
@@ -154,23 +224,15 @@ impl Look {
 /// What the local pages read: appearance plus the channel and chat timing.
 pub fn page_config(app: &tauri::AppHandle) -> String {
     let runtime = app.state::<Runtime>();
-    let settings = runtime.settings.lock().expect("settings lock");
+    let mut settings = runtime.settings.lock().expect("settings lock");
     // The files stay out: this is read every two seconds.
-    let mut alerts = settings.look.alerts.clone();
-    let mut media: BTreeMap<String, String> = std::mem::take(&mut alerts.images)
-        .iter()
-        .map(|(key, image)| (key.clone(), version(image)))
-        .collect();
-    let sound = std::mem::take(&mut alerts.sound_file);
-    if !sound.is_empty() {
-        media.insert("sound".into(), version(&sound));
-    }
+    let (alerts, media) = light(&mut settings.look);
     serde_json::json!({
         "channel": settings.twitch,
         "inactivity": settings.prefs.inactivity,
         "arrivals": settings.prefs.arrivals,
         "chat": settings.look.chat,
-        "alerts": alerts,
+        "alerts": alerts.alerts,
         "media": media,
     })
     .to_string()
@@ -184,6 +246,9 @@ pub fn set_look(window: WebviewWindow, look: Look) -> Result<Snapshot, String> {
         let runtime = app.state::<Runtime>();
         let mut settings = runtime.settings.lock().expect("settings lock");
         let mut look = look;
+        // Files change only through set_alert_media; the panel never sends them back.
+        look.alerts.images = std::mem::take(&mut settings.look.alerts.images);
+        look.alerts.sound_file = std::mem::take(&mut settings.look.alerts.sound_file);
         look.normalize();
         settings.look = look;
         persist(app, &settings)?;

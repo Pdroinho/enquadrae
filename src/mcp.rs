@@ -107,7 +107,8 @@ fn forward(params: &Value) -> (String, bool) {
     let Some(token) = token() else {
         return ("Ligue o assistente de IA no Enquadraê (em Início) e tente de novo.".into(), true);
     };
-    let body = json!({ "name": params["name"], "arguments": params["arguments"] }).to_string();
+    let client = CLIENT.get().map(String::as_str).unwrap_or_default();
+    let body = json!({ "name": params["name"], "arguments": params["arguments"], "client": client }).to_string();
     let reply = ureq::post(&format!("http://127.0.0.1:{}/mcp", super::LOCAL_PORT))
         .set("Authorization", &format!("Bearer {token}"))
         .set("Content-Type", "application/json")
@@ -133,6 +134,20 @@ fn forward(params: &Value) -> (String, bool) {
     }
 }
 
+/// Tells the app which AI app just started us, so the panel can show it connected.
+static CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn hello(client: &str) {
+    let _ = CLIENT.set(client.to_owned());
+    let Some(token) = token() else { return };
+    let body = json!({ "hello": client }).to_string();
+    let _ = ureq::post(&format!("http://127.0.0.1:{}/mcp", super::LOCAL_PORT))
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Content-Type", "application/json")
+        .timeout(Duration::from_secs(3))
+        .send_string(&body);
+}
+
 pub fn run() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
@@ -150,12 +165,15 @@ pub fn run() {
         // Notifications (no id) need no answer.
         let Some(id) = message.get("id").cloned() else { continue };
         let result = match message["method"].as_str().unwrap_or_default() {
-            "initialize" => Ok(json!({
+            "initialize" => Ok({
+                hello(message["params"]["clientInfo"]["name"].as_str().unwrap_or_default());
+                json!({
                 "protocolVersion": message["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "enquadrae", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": "Ferramentas da live do streamer pelo Enquadraê. Ações que mudam o canal pedem confirmação na tela dele; se ele negar, não insista.",
-            })),
+                })
+            }),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),
             "tools/call" => Ok(call(&message["params"])),
