@@ -43,6 +43,8 @@ fn client_id(name: &str) -> Option<&'static str> {
         Some("claude-code")
     } else if name.contains("claude") {
         Some("claude")
+    } else if name.contains("chatgpt") {
+        Some("chatgpt")
     } else if name.contains("codex") || name.contains("openai") {
         Some("codex")
     } else {
@@ -735,7 +737,15 @@ fn claude_desktop_configs() -> Result<Vec<PathBuf>, String> {
         }
         // The Microsoft Store build keeps its files inside its package folder.
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let packages = PathBuf::from(local).join("Packages");
+            let local = PathBuf::from(local);
+            // Newer builds keep their settings in %LOCALAPPDATA%\Claude-Data\<package>.
+            for entry in fs::read_dir(local.join("Claude-Data")).into_iter().flatten().flatten() {
+                let path = entry.path().join("claude_desktop_config.json");
+                if entry.path().is_dir() && entry.file_name().to_string_lossy().starts_with("claude_") {
+                    found.push(path);
+                }
+            }
+            let packages = local.join("Packages");
             for entry in fs::read_dir(packages).into_iter().flatten().flatten() {
                 if entry.file_name().to_string_lossy().starts_with("Claude_") {
                     let path = entry.path().join("LocalCache").join("Roaming").join("Claude");
@@ -794,8 +804,24 @@ fn add_to_codex(exe: &str) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return Err(format!("Não consegui ler {}.", path.display())),
     };
-    if current.contains("[mcp_servers.enquadrae]") {
-        return Ok(());
+    // Drop an older entry so the command always points at this install.
+    let mut kept = Vec::new();
+    let mut skipping = false;
+    for line in current.lines() {
+        let header = line.trim_start().starts_with('[');
+        if header {
+            skipping = line.trim() == "[mcp_servers.enquadrae]";
+        }
+        if !skipping {
+            kept.push(line);
+        }
+    }
+    let mut current = kept.join("\n");
+    while current.ends_with("\n\n") {
+        current.pop();
+    }
+    if !current.is_empty() {
+        current.push('\n');
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -817,7 +843,7 @@ pub fn ai_connect(window: WebviewWindow, client: String) -> Result<String, Strin
             for path in claude_desktop_configs()? {
                 add_to_json(&path, &exe)?;
             }
-            if open::that_detached("claude://").is_ok() {
+            if open::that_detached("claude://claude.ai/new").is_ok() {
                 "Abrindo o Claude. Se ele já estava aberto, feche por completo (inclusive na bandeja) e abra de novo."
             } else {
                 "Pronto. Feche o Claude por completo (inclusive na bandeja) e abra de novo."
@@ -829,6 +855,15 @@ pub fn ai_connect(window: WebviewWindow, client: String) -> Result<String, Strin
                 "Abri o Claude Code num terminal. Peça algo como \"o que o chat está falando?\"."
             } else {
                 "Pronto. Abra uma nova sessão do Claude Code."
+            }
+        }
+        "chatgpt" => {
+            // The ChatGPT desktop app runs Codex locally and reads the same config.
+            add_to_codex(&exe)?;
+            if open::that_detached(r"shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App").is_ok() {
+                "Abrindo o ChatGPT. Se ele já estava aberto, feche e abra de novo, e converse pela aba do Codex."
+            } else {
+                "Pronto. Abra o app do ChatGPT e converse pela aba do Codex."
             }
         }
         "codex" => {

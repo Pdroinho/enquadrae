@@ -202,7 +202,9 @@ impl Look {
         }
         alerts.texts.retain(|key, text| {
             *text = text.trim().chars().filter(|c| !c.is_control()).take(120).collect();
-            key != "all" && IMAGE_KEYS.contains(&key.as_str()) && !text.is_empty()
+            // "<event>" is the main line; "<event>_title" and "<event>_detail" the small ones.
+            let base = key.strip_suffix("_title").or_else(|| key.strip_suffix("_detail")).unwrap_or(key);
+            base != "all" && IMAGE_KEYS.contains(&base) && !text.is_empty()
         });
         alerts.images.retain(|key, image| {
             IMAGE_KEYS.contains(&key.as_str())

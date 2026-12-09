@@ -1,6 +1,6 @@
 [package]
 name = "enquadrae"
-version = "2.7.1"
+version = "2.7.2"
 license = "GPL-3.0-or-later"
 authors = ["Pdroinho"]
 edition = "2021"

@@ -2,6 +2,18 @@
 
 O desenvolvimento começou com o nome **Chat da Live**. Este histórico reúne as mudanças recuperadas do protótipo e dos instaladores locais. O código versionado no Git começa na versão 2.5.1.
 
+## 2.7.2
+
+- Corrige a aba Chat, que abria vazia.
+- Ajusta o logo do assistente de IA no Início.
+- Eventos dos alertas redesenhados: cada um mostra como a frase vai ficar e abre para editar a frase, pôr imagem e testar.
+- Escolha de som redesenhada, com prévia em cada som e o seu arquivo junto dos outros.
+- Título e linha de baixo editáveis em cada alerta, com {mensagem} para o que o espectador escreveu, ou escondidos.
+- Assistente de IA conecta no app do ChatGPT e no app do Claude mais recente, e abre o Claude numa conversa nova.
+- Status da IA mais limpo: um logo por empresa, com a bolinha verde quando conectado.
+- Rodapé da barra lateral refeito.
+- Corrige os controles da Janela que apareciam vazios.
+
 ## 2.7.1
 
 - O chat e os alertas voltam para cima quando um jogo ou app tenta ficar por cima deles.

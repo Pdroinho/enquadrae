@@ -176,6 +176,10 @@ pub fn run() {
             }),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),
+            // Desktop apps ask for these too; an empty list keeps them from logging errors.
+            "resources/list" => Ok(json!({ "resources": [] })),
+            "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
+            "prompts/list" => Ok(json!({ "prompts": [] })),
             "tools/call" => Ok(call(&message["params"])),
             _ => Err(json!({ "code": -32601, "message": "Method not found" })),
         };

@@ -2,6 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as Tabs from '@radix-ui/react-tabs';
 import { ArrowUpRightIcon as ArrowUpRight } from '@phosphor-icons/react/dist/csr/ArrowUpRight';
+import { HeartIcon as Heart } from '@phosphor-icons/react/dist/csr/Heart';
+import { StarIcon as Star } from '@phosphor-icons/react/dist/csr/Star';
+import { GiftIcon as Gift } from '@phosphor-icons/react/dist/csr/Gift';
+import { DiamondIcon as Diamond } from '@phosphor-icons/react/dist/csr/Diamond';
+import { UsersThreeIcon as Raid } from '@phosphor-icons/react/dist/csr/UsersThree';
+import { CoinsIcon as Coins } from '@phosphor-icons/react/dist/csr/Coins';
+import { PlugsIcon as Plugs } from '@phosphor-icons/react/dist/csr/Plugs';
 import { BellSimpleIcon as Bell } from '@phosphor-icons/react/dist/csr/BellSimple';
 import { SpeakerHighIcon as SpeakerOn } from '@phosphor-icons/react/dist/csr/SpeakerHigh';
 import { SpeakerSlashIcon as SpeakerOff } from '@phosphor-icons/react/dist/csr/SpeakerSlash';
@@ -161,7 +168,7 @@ function ChatPreview() {
 }
 
 function Preferences({ state, setState, reload, report }) {
-  const prefs = state?.prefs || fallback;
+  const prefs = { ...fallback, ...state?.prefs };
   const [draft, setDraft] = useState(prefs);
   useEffect(() => setDraft(state?.prefs || fallback), [state?.prefs]);
   const dimensions = ['width','height','opacity'];
@@ -313,7 +320,8 @@ function Toggle({ label, hint, checked, onChange, disabled }) {
   </label>;
 }
 
-function Slider({ label, value, min, max, step = 1, unit, onCommit, onDrag }) {
+function Slider({ label, value: raw, min, max, step = 1, unit, onCommit, onDrag }) {
+  const value = Number.isFinite(raw) ? raw : min;
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   const commit = () => { if (draft !== value) onCommit(draft); };
@@ -392,6 +400,7 @@ function Step({ done, logo, title, optional, text, children }) {
 const ASK_MS = 90_000;
 const AI_CLIENTS = [
   { id:'claude', label:'Claude', logo:'claude' },
+  { id:'chatgpt', label:'ChatGPT', logo:'openai' },
   { id:'claude-code', label:'Claude Code', logo:'claude', code:true },
   { id:'codex', label:'Codex', logo:'openai', code:true },
 ];
@@ -408,35 +417,43 @@ function AiStep({ state, setState, run, report, busy }) {
   const [picking, setPicking] = useState(false);
   const link = client => run(async () => { report(await invoke('ai_connect', { client })); setPicking(false); });
   const apps = state?.ai_clients || [];
-  const seen = (state?.ai_seen || []).filter(id => AI_CLIENTS.some(client => client.id === id));
+  const rawSeen = state?.ai_seen || [];
+  // O app do ChatGPT roda o Codex por dentro e pode se apresentar como Codex.
+  const seen = apps.filter(id => rawSeen.includes(id) || (id === 'chatgpt' && rawSeen.includes('codex')));
   const name = id => AI_CLIENTS.find(client => client.id === id)?.label || id;
   const text = !twitch ? 'Entre com a Twitch primeiro.'
-    : !on ? 'Peça ao Claude ou ao Codex para ler o chat, trocar o título, criar enquete. Tudo que mexe no canal pede sua confirmação aqui.'
+    : !on ? 'Peça ao Claude ou ao ChatGPT para ler o chat, trocar o título, criar enquete. Tudo que mexe no canal pede sua confirmação aqui.'
     : !ready ? 'Falta autorizar as permissões novas na Twitch.'
     : picking ? 'Qual app de IA você usa? Ele é configurado e aberto sozinho.'
-    : seen.length ? `Conectado ao ${seen.map(name).join(' e ')}. Converse com ele, por exemplo: "o que o chat está falando?"`
-    : apps.length ? `Configurado. Assim que o ${apps.map(name).join(' ou ')} abrir, aparece Conectado aqui.`
+    : seen.length ? 'Converse com ele. Por exemplo: "o que o chat está falando?"'
+    : apps.length ? 'Configurado. Abra o app de IA e ele se conecta sozinho.'
     : 'Ligado. Conecte o app de IA que você usa (só uma vez) e converse com ele.';
-  return <Step logo="ai" optional done={ready} title="Assistente de IA" text={text}>
-    {ready && !picking && apps.length > 0 && <div className="ai-apps">{apps.map(id => {
-      const client = AI_CLIENTS.find(item => item.id === id);
-      const live = seen.includes(id);
-      return <span className="ai-app" key={id} data-on={live} title={live ? 'Conectado' : 'Esperando o app abrir'}>
-        <span className={`ai-mark ${client?.logo || 'claude'}`} aria-hidden="true"><span className="brand"/></span>
-        {name(id)} <i aria-hidden="true"/>{live ? 'Conectado' : 'Esperando abrir'}</span>;
-    })}</div>}
+  const waiting = apps.filter(id => !seen.includes(id));
+  const join = ids => ids.map(name).join(' e ');
+  const status = ready && !picking && apps.length > 0 && <span className="ai-line">
+    {seen.length > 0 && <span className="ai-ok">Conectado ao {join(seen)}.</span>}
+    {waiting.length > 0 && <span> {join(waiting)}: abra o app para conectar.</span>}</span>;
+  const groups = ['claude', 'openai'].map(logo => {
+    const ids = apps.filter(id => AI_CLIENTS.find(item => item.id === id)?.logo === logo);
+    return { logo, ids, on: ids.some(id => seen.includes(id)) };
+  }).filter(group => group.ids.length);
+  const avatars = ready && !picking && groups.length > 0 && <span className="ai-avatars">{groups.map(group =>
+    <span key={group.logo} className={`ai-mark ${group.logo}`} data-on={group.on}
+      title={group.ids.map(id => `${name(id)}: ${seen.includes(id) ? 'conectado' : 'esperando abrir'}`).join(' · ')}><span className="brand"/></span>)}</span>;
+  return <Step logo="ai" optional done={ready} title="Assistente de IA" text={<>{status || text}{status && seen.length > 0 && <span className="ai-tip">Peça, por exemplo: "o que o chat está falando?"</span>}</>}>
+    {avatars}
     {twitch && !on && <button type="button" disabled={busy} onClick={() => run(async () => { setState(await invoke('ai_enable', { on:true })); if (!state?.ai_ready) await grant(); })}>Ligar</button>}
     {on && !ready && <button type="button" disabled={busy} onClick={grant}><SignIn size={15}/> Dar permissões</button>}
     {ready && (picking
       ? <div className="ai-pick" role="group" aria-label="App de IA">
           {AI_CLIENTS.map(client =>
-            <button type="button" className="ai-client" key={client.id} disabled={busy} onClick={() => link(client.id)}>
+            <button type="button" className="ai-client" key={client.id} title={client.code ? `${client.label} no terminal` : `App do ${client.label}`} disabled={busy} onClick={() => link(client.id)}>
               <span className={`ai-mark ${client.logo}`} aria-hidden="true"><span className="brand"/></span>
-              {client.label}{client.code && <small>terminal</small>}
+              {client.label}{client.code && <small>CLI</small>}
             </button>)}
           <button type="button" className="icon-button" aria-label="Voltar" onClick={() => setPicking(false)}><CloseIcon size={14}/></button>
         </div>
-      : <button type="button" className={seen.length ? 'small' : 'primary'} disabled={busy} onClick={() => setPicking(true)}>{apps.length ? 'Conectar outro' : 'Conectar app'} <ArrowRight size={15}/></button>)}
+      : <button type="button" className={apps.length ? 'quiet small' : 'primary'} disabled={busy} onClick={() => setPicking(true)}>{apps.length ? 'Outro app' : <>Conectar app <ArrowRight size={15}/></>}</button>)}
     {on && !picking && <button type="button" className="quiet small" disabled={busy} onClick={() => run(async () => setState(await invoke('ai_enable', { on:false })))}>Desligar</button>}
   </Step>;
 }
@@ -591,7 +608,7 @@ function Chat({ state, setState, reload }) {
 }
 
 function ChatWindow({ state, setState, reload, report }) {
-  const prefs = state?.prefs || fallback;
+  const prefs = { ...fallback, ...state?.prefs };
   async function size(key, value) {
     const values = { width:prefs.width, height:prefs.height, opacity:prefs.opacity, [key]:value };
     try { await invoke('adjust', values); setState(prev => prev && { ...prev, prefs:{ ...prev.prefs, ...values } }); }
@@ -640,26 +657,76 @@ function TwitchSource({ state, setState, report, disabled }) {
 /* ---------- Alertas ---------- */
 
 const events = [['follow', 'Follows'], ['sub', 'Inscrições'], ['gift', 'Presentes'], ['bits', 'Bits'], ['raid', 'Raids'], ['points', 'Pontos']];
+const EVENT_ICON = { follow:Heart, sub:Star, gift:Gift, bits:Diamond, raid:Raid, points:Coins };
+const EVENT_SAMPLE = { quantidade:'5', recompensa:'Hidratar' };
 const EVENT_TEXT = { follow:'começou a seguir!', sub:'se inscreveu!', gift:'presenteou {quantidade} inscrições!', bits:'mandou {quantidade} bits!', raid:'chegou com {quantidade} pessoas!', points:'resgatou {recompensa}!' };
 
-/** One event: on or off, its own line, its picture and a test. */
-function EventRow({ id, label, alerts, patch, hint, file, setError, onTest, testable }) {
-  const saved = alerts.texts?.[id] || '';
+const EVENT_KIND = { follow:'Follow', sub:'Inscrição', gift:'Presente', bits:'Bits', raid:'Raid', points:'Pontos' };
+// Eventos em que o espectador pode escrever algo junto.
+const EVENT_MESSAGE = { sub:true, bits:true, points:true };
+
+/** One editable line of an alert, saved in alerts.texts under `key`. */
+function useText(alerts, patch, key) {
+  const saved = alerts.texts?.[key] || '';
   const [draft, setDraft] = useState(saved);
   useEffect(() => setDraft(saved), [saved]);
-  const commit = () => {
-    const text = draft.trim();
+  const save = value => {
+    const text = value.trim();
     if (text === saved) return;
     const texts = { ...(alerts.texts || {}) };
-    if (text) texts[id] = text; else delete texts[id];
+    if (text) texts[key] = text; else delete texts[key];
     patch('alerts', { texts });
   };
-  return <div className="event-row" data-on={alerts[id]}>
-    <Toggle label={label} hint={hint} checked={alerts[id]} onChange={on => patch('alerts', { [id]:on })}/>
-    <input className="event-text" value={draft} maxLength={120} placeholder={EVENT_TEXT[id]} aria-label={`Frase do alerta de ${label}`}
-      onChange={event => setDraft(event.target.value)} onBlur={commit} onKeyDown={event => event.key === 'Enter' && event.currentTarget.blur()}/>
-    <ImageSlot slot={id} small label={`Imagem de ${label}`} file={file} setError={setError}/>
-    <button type="button" className="quiet small" disabled={!testable} onClick={onTest}>Testar</button>
+  return { saved, draft, setDraft, commit: () => save(draft), save };
+}
+
+function TextField({ id, label, field, placeholder, autoFocus }) {
+  return <label className="event-field"><span className="field-label">{label}</span>
+    <input id={id} className="event-text" value={field.draft === '~' ? '' : field.draft} maxLength={120} placeholder={placeholder} autoFocus={autoFocus}
+      onChange={event => field.setDraft(event.target.value)} onBlur={field.commit} onKeyDown={event => event.key === 'Enter' && event.currentTarget.blur()}/></label>;
+}
+
+/** One event: a row that opens to edit its lines, picture and test. */
+function EventRow({ id, label, alerts, patch, hint, file, setError, onTest, testable, open, onOpen }) {
+  const main = useText(alerts, patch, id);
+  const title = useText(alerts, patch, `${id}_title`);
+  const detail = useText(alerts, patch, `${id}_detail`);
+  const saved = main.saved || title.saved || detail.saved;
+  const draft = main.draft;
+  const hidden = detail.saved === '~';
+  const Icon = EVENT_ICON[id];
+  const on = alerts[id];
+  const line = (draft.trim() || EVENT_TEXT[id]).replace(/\{(quantidade|recompensa)\}/gi, (_, key) => EVENT_SAMPLE[key.toLowerCase()]);
+  const custom = Boolean(saved) || Boolean(file(id));
+  return <div className="event-card" data-on={on} data-open={open} data-tone={id}>
+    <div className="event-head">
+      <button type="button" className="event-open" aria-expanded={open} disabled={!on} onClick={onOpen}>
+        <span className="event-icon"><Icon size={17} weight="fill"/></span>
+        <span className="event-name"><b>{label}{custom && <em>personalizado</em>}</b>
+          <small>{hint || (on ? <><strong>Fulano</strong> {line}</> : 'Desligado')}</small></span>
+        {on && <ChevronDown className="event-caret" size={15}/>}
+      </button>
+      <label className="switch-only"><input type="checkbox" role="switch" aria-label={label} checked={on}
+        onChange={event => patch('alerts', { [id]:event.target.checked })}/><i aria-hidden="true"/></label>
+    </div>
+    {open && on && <div className="event-edit">
+      <div className="event-fields">
+        <TextField id={`title-${id}`} label="Título" field={title} placeholder={EVENT_KIND[id]}/>
+        <TextField id={`text-${id}`} label="Frase" field={main} placeholder={EVENT_TEXT[id]} autoFocus/>
+      </div>
+      {EVENT_MESSAGE[id]
+        ? <div className="event-detail">
+            {!hidden && <TextField id={`detail-${id}`} label="Linha de baixo" field={detail} placeholder="{mensagem} (o que o espectador escreveu)"/>}
+            <label className="check-line"><input type="checkbox" checked={!hidden} onChange={event => detail.save(event.target.checked ? '' : '~')}/> Mostrar linha de baixo</label>
+          </div>
+        : <TextField id={`detail-${id}`} label="Linha de baixo (opcional)" field={detail} placeholder="Ex.: valeu demais!"/>}
+      <p className="helper event-help">Use {'{quantidade}'}, {'{recompensa}'} e {'{mensagem}'} para trocar pelo valor de verdade.</p>
+      <div className="event-tools">
+        <ImageSlot slot={id} small label={`Imagem de ${label}`} file={file} setError={setError}/>
+        <span className="helper">{file(id) ? 'Imagem própria' : file('all') ? 'Usando a imagem geral' : 'Sem imagem'}</span>
+        <button type="button" className="small" disabled={!testable} onClick={onTest}><Sparkle size={14}/> Testar</button>
+      </div>
+    </div>}
   </div>;
 }
 
@@ -674,6 +741,7 @@ function Alerts({ state, setState, reload }) {
   const sl = state?.alerts?.[0];
   const [imageError, setImageError] = useState('');
   const file = useMedia(state?.media);
+  const [openEvent, setOpenEvent] = useState(null);
   const test = kind => value?.opened
     ? run(() => invoke('alert_test', { provider:'twitch', kind }))
     : run(async () => { setState(await invoke('show_alert', { provider:'twitch', input:'' })); setTimeout(() => invoke('alert_test', { provider:'twitch', kind }).catch(() => {}), 1200); });
@@ -694,15 +762,16 @@ function Alerts({ state, setState, reload }) {
             <Slider label="Tempo na tela" value={alerts.duration} min={3} max={20} unit=" s" onCommit={duration => patch('alerts', { duration })}/>
             <div className="image-row">
               <ImageSlot slot="all" label="Imagem de todos os alertas" file={file} setError={setImageError}/>
-              <div><b>Imagem ou GIF</b><p className="helper">Aparece em cima do texto em todos os alertas. Para usar uma diferente num evento, clique no quadradinho dele abaixo.</p></div>
+              <div><b>Imagem ou GIF</b><p className="helper">{file('all') ? 'Aparece em cima de todos os alertas. Clique nela para trocar.' : 'Opcional. Aparece em cima de todos os alertas. GIF, PNG ou JPG até 2 MB.'}</p></div>
             </div>
             {imageError && <p className="hint error">{imageError}</p>}
           </Section>
           <Section title="Quais eventos" icon={Bell}>
             <div className="event-rows">{events.map(([id, label]) => <EventRow key={id} id={id} label={label} alerts={alerts} patch={patch} file={file}
+              open={openEvent === id} onOpen={() => setOpenEvent(openEvent === id ? null : id)}
               setError={setImageError} hint={id === 'follow' || id === 'points' ? (state?.twitch_login ? null : 'Precisa do login') : null}
               testable={!busy && Boolean(state?.twitch)} onTest={() => test(id)}/>)}</div>
-            <p className="helper">Deixe em branco para a frase padrão. O nome da pessoa aparece sempre; {'{quantidade}'} vira o número.</p>
+            <p className="helper">Clique num evento para mudar a frase, pôr uma imagem só dele ou testar. Na frase, {'{quantidade}'} vira o número.</p>
             <Slider label="Bits mínimos para alertar" value={alerts.min_bits} min={1} max={1000} unit="" onCommit={min_bits => patch('alerts', { min_bits })}/>
           </Section>
           <AlertSound alerts={alerts} patch={patch} file={file} setState={setState}/>
@@ -806,7 +875,7 @@ function ImageSlot({ slot, label, file: media, setError, small }) {
   </span>;
 }
 
-const SOUNDS = [['kalimba', 'Kalimba'], ['moeda', 'Moeda'], ['sino', 'Sino'], ['bolha', 'Bolha'], ['digital', 'Digital']];
+const SOUNDS = [['kalimba', 'Kalimba', 'Suave'], ['moeda', 'Moeda', 'De jogo'], ['sino', 'Sino', 'Brilhante'], ['bolha', 'Bolha', 'Divertido'], ['digital', 'Digital', 'Bipe curto']];
 const MAX_SOUND = 1_000_000;
 
 /** Which sound the alerts play: a built-in one or the person's own file. */
@@ -842,28 +911,23 @@ function AlertSound({ alerts, patch, file: media, setState }) {
   const using = alerts.sound_kind === 'custom';
   return <Section title="Som do alerta" icon={on ? SpeakerOn : SpeakerOff}
     aside={<Toggle label="Tocar som" checked={on} onChange={sound => patch('alerts', { sound })}/>}>
-    <div className="sound-picks" role="radiogroup" aria-label="Som" data-off={!on}>
-      {SOUNDS.map(([id, label]) => <button type="button" role="radio" key={id} aria-checked={alerts.sound_kind === id} disabled={!on}
-        onClick={() => pick(id)}>{label}</button>)}
+    <div className="sound-grid" role="radiogroup" aria-label="Som" data-off={!on}>
+      {SOUNDS.map(([id, label, note]) => <button type="button" role="radio" key={id} className="sound-tile" aria-checked={alerts.sound_kind === id} disabled={!on}
+        onClick={() => pick(id)}><span className="sound-play"><Play size={12} weight="fill"/></span><span><b>{label}</b><small>{note}</small></span></button>)}
+      {hasOwn
+        ? <button type="button" role="radio" className="sound-tile own" aria-checked={using} disabled={!on} onClick={() => pick('custom')}>
+            <span className="sound-play"><Play size={12} weight="fill"/></span><span><b title={ownName}>{ownName}</b><small>Seu som</small></span></button>
+        : <button type="button" className="sound-tile upload" disabled={!on} onClick={() => file.current?.click()}>
+            <span className="sound-play"><Upload size={13}/></span><span><b>Enviar som</b><small>MP3 ou WAV, até 1 MB</small></span></button>}
     </div>
-    {hasOwn
-      ? <div className="sound-own" data-active={using}>
-          <Upload size={18}/>
-          <span className="file"><b>{ownName}</b><small>Seu som enviado</small></span>
-          {using ? <span className="using">Em uso</span>
-            : <button type="button" className="small" disabled={!on} onClick={() => pick('custom')}>Usar</button>}
-          <button type="button" className="quiet small" onClick={() => file.current?.click()}>Trocar</button>
-          <button type="button" className="icon-button" aria-label="Remover meu som" title="Remover" onClick={() => save(null)}><CloseIcon size={14}/></button>
-        </div>
-      : <button type="button" className="sound-drop" disabled={!on} onClick={() => file.current?.click()}>
-          <Upload size={16}/> Enviar meu som <small>MP3 ou WAV, até 1 MB</small></button>}
+    {hasOwn && on && <div className="sound-file"><span>Arquivo: <b>{ownName}</b></span>
+      <button type="button" className="quiet small" onClick={() => file.current?.click()}>Trocar</button>
+      <button type="button" className="quiet small" onClick={() => save(null)}>Remover</button></div>}
     <input ref={file} type="file" accept="audio/*" hidden onChange={load}/>
-    {on && <>
+    {on && <div className="volume-row">
       <Slider label="Volume" value={alerts.volume} min={0} max={100} step={5} unit="%" onDrag={drag} onCommit={volume => patch('alerts', { volume })}/>
-      <div className="provider-actions">
-        <button type="button" onClick={() => listen(alerts.sound_kind)}><Play size={15} weight="fill"/> Ouvir</button>
-      </div>
-    </>}
+      <button type="button" className="small" onClick={() => listen(alerts.sound_kind)}><Play size={13} weight="fill"/> Ouvir</button>
+    </div>}
     {error && <p className="hint error">{error}</p>}
   </Section>;
 }
@@ -980,7 +1044,7 @@ function Obs({ state }) {
     const timer = setInterval(() => { if (!document.hidden && obsStore.status === 'off') obsConnect(saved.current.port, saved.current.password, true); }, 4000);
     return () => clearInterval(timer);
   }, [obs.status, obs.needsPassword]);
-  const prefs = state?.prefs || fallback;
+  const prefs = { ...fallback, ...state?.prefs };
   const twitchChat = state?.source === 'twitch';
   const rows = [
     { id:null, name:'Enquadraê · Chat', title:twitchChat ? 'Chat da Twitch' : 'Chat do Streamlabs', width:prefs.width, height:prefs.height, ready:twitchChat ? Boolean(state?.twitch) : state?.saved, icon:ChatIcon },
@@ -1158,7 +1222,7 @@ function Setup({ state, setState, reload, done }) {
 
   const chatProvider = null;
   const alertProvider = way === 'streamlabs' ? 'streamlabs' : 'twitch';
-  const prefs = state?.prefs || fallback;
+  const prefs = { ...fallback, ...state?.prefs };
   const putInObs = () => run(async () => {
     await addToObs({ name:'Enquadraê · Chat', url:await invoke('obs_source_url', { provider:chatProvider }), width:prefs.width, height:prefs.height });
     await addToObs({ name:way === 'streamlabs' ? 'Enquadraê · Alertas Streamlabs' : 'Enquadraê · Alertas', url:await invoke('obs_source_url', { provider:alertProvider }), width:800, height:way === 'streamlabs' ? 600 : 400 });
@@ -1353,6 +1417,7 @@ function App() {
       </Tabs.List>
       <UpdateBar/>
       <LockBar compact state={model.state} reload={model.reload}/>
+      <div className="rail-foot">
       <Connections state={model.state}/>
       <div className="credit">
         <span className="credit-name">Feito por <b>Pdroinho</b></span>
@@ -1361,6 +1426,7 @@ function App() {
             aria-label={label} title={label}
             onClick={() => invoke('creator_link', { platform }).catch(err => setSocialError(labelError(err)))}><span className={`brand ${platform}`} aria-hidden="true"/></button>)}
         </div>
+      </div>
       </div>
     </aside>
     <main className="content">

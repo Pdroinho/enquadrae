@@ -73,7 +73,13 @@
     if (alert.tone === 'bits' && alert.amount < look.min_bits) return;
     // Texto da pessoa no lugar da frase padrão: {quantidade} e {recompensa} viram o valor.
     const own = filters[alert.tone] && (look.texts || {})[alert.tone];
-    if (own) alert.action = own.replace(/\{quantidade\}/gi, alert.amount ?? '').replace(/\{recompensa\}/gi, alert.reward || '');
+    const fill = text => text.replace(/\{quantidade\}/gi, alert.amount ?? '').replace(/\{recompensa\}/gi, alert.reward || '').replace(/\{mensagem\}/gi, alert.detail || '').trim();
+    const texts = filters[alert.tone] ? look.texts || {} : {};
+    if (own) alert.action = fill(own);
+    if (texts[alert.tone + '_title']) alert.kind = fill(texts[alert.tone + '_title']);
+    const detail = texts[alert.tone + '_detail'];
+    if (detail === '~') alert.detail = '';
+    else if (detail) alert.detail = fill(detail);
     queue.push(alert);
     if (queue.length > 30) queue.shift();
     if (!showing) next();
